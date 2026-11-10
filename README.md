@@ -1,6 +1,6 @@
 # Fathom · 个人情报简报
 
-> 软件名 **Fathom**（曾用名「见微」）；目录仍是 `情报台`。当前版本 **0.1.4**，更新见 [CHANGELOG.md](CHANGELOG.md)。
+> 软件名 **Fathom**（曾用名「见微」）；目录仍是 `情报台`。当前版本 **0.2.0**，更新见 [CHANGELOG.md](CHANGELOG.md)。
 >
 > [English](README.en.md) · [贡献指南](CONTRIBUTING.md)
 
@@ -69,6 +69,17 @@
 1. 用这条的标题调 DeepSeek 原生搜索（`/v1/tools/search`，纯 HTTP，不烧 token）补 6 条资料；
 2. 本地 Qwen3.5-9B（Q6_K） 基于资料写 JSON 简报：一句话结论 / 关键事实（带 [编号]）/ 不同说法 / 为什么重要 / 还不确定 / 来源；
 3. 结果缓存在 `data/deepen/<cid>.json`，再次点开直接读缓存。
+
+## 打包 exe（可选）
+
+```powershell
+python -m pip install pyinstaller
+powershell -File build_exe.ps1
+```
+
+产物：`dist\Fathom.exe`（单文件，约 11MB，不需要装 Python）。
+首次运行：把 `config.example.json` 复制为 `config.json` 放在 exe 同目录，填 key 或本地模型路径。
+数据/配置都落在 exe 旁边（`data/`、`out/`、`config.json`），不写系统目录。
 
 ## 命令行（可选）
 

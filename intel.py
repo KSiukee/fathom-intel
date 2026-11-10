@@ -38,7 +38,8 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
+        else Path(__file__).resolve().parent)
 OUT_DIR = ROOT / "out"
 DATA_DIR = ROOT / "data"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) applewebkit/537.36 intel-desk/0.1"

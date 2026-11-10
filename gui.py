@@ -21,9 +21,11 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
+        else Path(__file__).resolve().parent)
+BUNDLE = Path(getattr(sys, "_MEIPASS", ROOT))
 DATA = ROOT / "data"
-WEB = ROOT / "web"
+WEB = BUNDLE / "web"
 PORT = 5360
 STATE = {"running": False, "started": 0.0, "error": "", "took": 0.0}
 DEEPEN: dict[str, dict] = {}
@@ -78,6 +80,23 @@ def db() -> sqlite3.Connection:
     return sqlite3.connect(DATA / "intel.db")
 
 
+def init_db() -> None:
+    DATA.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DATA / "intel.db")
+    try:
+        conn.executescript("""
+        CREATE TABLE IF NOT EXISTS digest(day TEXT, cid TEXT, score REAL, payload TEXT,
+                                          PRIMARY KEY(day, cid));
+        CREATE TABLE IF NOT EXISTS judge(url TEXT PRIMARY KEY, fresh INT, credible INT,
+                                         news INT, why TEXT, checked TEXT);
+        CREATE TABLE IF NOT EXISTS star(cid TEXT PRIMARY KEY, day TEXT, created TEXT);
+        CREATE TABLE IF NOT EXISTS seen(url TEXT PRIMARY KEY, title TEXT, first_seen TEXT);
+        """)
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def query(sql: str, args: tuple = ()) -> list[tuple]:
     conn = db()
     try:
@@ -92,6 +111,7 @@ def dates() -> list[dict]:
 
 
 def digest(day: str | None) -> dict:
+    init_db()
     if not day:
         got = query("SELECT day FROM digest ORDER BY day DESC LIMIT 1")
         day = got[0][0] if got else ""
@@ -570,14 +590,23 @@ def run_pipeline(category: str = "") -> None:
     STATE.update(running=True, started=time.time(), error="", took=0.0)
     try:
         STATE["llm"] = ensure_llm()
-        cmd = [sys.executable, str(ROOT / "intel.py")]
-        if category:
-            cmd += ["--category", category]
-        proc = subprocess.run(cmd, cwd=ROOT,
-                              capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=900)
-        if proc.returncode != 0:
-            STATE["error"] = (proc.stderr or proc.stdout or "抓取失败")[-600:]
+        if getattr(sys, "frozen", False):
+            # 打包版没有 python.exe 可调：直接进程内跑
+            import argparse
+            import intel
+            code = intel.run(argparse.Namespace(hours=0, no_translate=False,
+                                                no_judge=False, category=category))
+            if code != 0:
+                STATE["error"] = "抓取失败（详见 data/fathom.log）"
+        else:
+            cmd = [sys.executable, str(ROOT / "intel.py")]
+            if category:
+                cmd += ["--category", category]
+            proc = subprocess.run(cmd, cwd=ROOT,
+                                  capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace", timeout=900)
+            if proc.returncode != 0:
+                STATE["error"] = (proc.stderr or proc.stdout or "抓取失败")[-600:]
     except Exception as exc:  # noqa: BLE001
         STATE["error"] = f"{type(exc).__name__}: {exc}"
     finally:
@@ -816,6 +845,12 @@ def open_window(url: str) -> None:
 
 
 def main() -> int:
+    init_db()
+    if getattr(sys, "frozen", False):
+        DATA.mkdir(parents=True, exist_ok=True)
+        log = open(DATA / "fathom.log", "a", encoding="utf-8", buffering=1)
+        sys.stdout = log
+        sys.stderr = log
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     url = f"http://127.0.0.1:{PORT}/"

@@ -14,7 +14,8 @@ from pathlib import Path
 
 import intel
 
-ROOT = Path(__file__).resolve().parent
+ROOT = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
+        else Path(__file__).resolve().parent)
 DATA = ROOT / "data"
 DEEPEN_DIR = DATA / "deepen"
 
