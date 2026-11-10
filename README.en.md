@@ -1,0 +1,42 @@
+# Jianwei · Personal Intelligence Desk
+
+> A local-first personal briefing tool for AI / tech news. Chinese-first UI; this is a short English overview.
+
+Jianwei (见微, "seeing the subtle") pulls RSS, Hacker News, arXiv, GitHub Trending and DeepSeek search,
+deduplicates and clusters stories, scores freshness/credibility with a local or cloud LLM, translates
+English items into Chinese (keeping the original), and renders a warm-paper daily digest with a desktop GUI.
+
+![Screenshot](assets/screenshot.png)
+
+## Features
+
+- **Sources**: RSS/Atom (with thumbnails), Hacker News, arXiv, GitHub Trending, DeepSeek native search.
+- **Dedupe & ranking**: canonical URL, normalized titles, cross-source clustering, per-source quota.
+- **Judging**: freshness / credibility / is-news before translation; stale and non-news items are dropped.
+- **Translation**: English → Chinese, original kept; local 9B by default, cloud fallback.
+- **GUI**: daily archive, source health, cards, favorites, sorting, Markdown/JSON export.
+- **Deep dive**: search for more context and write a cited brief.
+- **Ask this article**: multi-turn Q&A with automatic source lookup.
+- **Tags**: categories + tags, used for scoring, search queries and per-category fetching.
+- **Assistant**: a general chat that can add tags for a domain and trigger a fetch.
+- **Local or cloud**: local llama.cpp model first, DeepSeek (`deepseek-flash`) fallback; pure-cloud mode supported.
+
+## Install
+
+1. Python 3.10+ (no third-party packages).
+2. Copy `config.example.json` to `config.json`:
+   - cloud only: set `deepseek.api_key` (or fill it in the GUI);
+   - local model: set `local_model.exe` and `local_model.model` (llama.cpp `llama-server` + a GGUF).
+3. Double-click `启动情报台.vbs` (Windows). It opens the GUI in an Edge app window; otherwise a browser tab.
+4. Open **Settings**, run “Test search” / “Test online LLM”.
+
+The local model is optional. Without it, everything falls back to DeepSeek.
+
+## Security
+
+- The HTTP server listens on `127.0.0.1:5360` only and has **no authentication**; do not expose it.
+- The API key stays in local `config.json`; the repo contains no key.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

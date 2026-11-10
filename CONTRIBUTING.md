@@ -1,0 +1,36 @@
+# 贡献指南
+
+见微是一个个人自用的小工具，欢迎 issue 和 PR，但请先记住几条底线。
+
+## 先讨论，再动手
+
+- 新功能 / 行为变更：先开 issue 说清楚「解决什么问题」，确认方向后再写代码。
+- 修 bug：可以直接提 PR，但请附复现步骤（源、标题、预期/实际）。
+- 不接受：引入前端框架/构建链、引入重量级依赖、把数据上传到第三方服务。
+
+## 环境
+
+- Python 3.10+，**只用标准库**，不要加 pip 依赖。
+- 前端是单文件 `web/index.html`，无构建步骤。
+- Windows 是主要平台；其他平台能跑 `intel.py`，但 `.vbs`/Edge app 窗口是 Windows 专用。
+
+## 提交前自检
+
+```powershell
+python -m py_compile intel.py gui.py deepen.py version.py
+python intel.py --no-judge --no-translate   # 能不依赖模型跑通抓取/渲染
+```
+
+- 不要提交 `config.json`、`data/`、`out/`、`docs/`、`.codex/`、`AGENTS.md`。
+- 不要提交 API key、本机绝对路径、个人截图。
+- 改动涉及界面时，附一张截图。
+
+## 代码风格
+
+- 中文注释/文案；变量与函数名英文。
+- 小函数优先，单文件不要无限膨胀；抓取/判别/翻译/渲染仍分在 `intel.py` 内的小节里。
+- 错误要显式：源失败写进 health，模型失败走云端回退，不要静默空结果。
+
+## 协议
+
+提交即表示同意以 [MIT](LICENSE) 协议授权你的贡献。

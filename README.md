@@ -1,6 +1,8 @@
 # 见微 · 个人情报台
 
-> 目录名仍叫「情报台」，正式名 **见微**（见微知著）。当前版本 **0.1.2**，更新见 [CHANGELOG.md](CHANGELOG.md)。
+> 目录名仍叫「情报台」，正式名 **见微**（见微知著）。当前版本 **0.1.3**，更新见 [CHANGELOG.md](CHANGELOG.md)。
+>
+> [English](README.en.md) · [贡献指南](CONTRIBUTING.md)
 
 ![界面](assets/screenshot.png)
 
@@ -104,4 +106,4 @@ key 依次取：环境变量 `DEEPSEEK_API_KEY` → `config.json` 的 `search.ap
 
 ## License
 
-MIT，见 [LICENSE](LICENSE)。
+MIT，见 [LICENSE](LICENSE)。贡献前请读 [CONTRIBUTING.md](CONTRIBUTING.md)。
