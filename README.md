@@ -1,6 +1,6 @@
 # 见微 · 个人情报台
 
-> 目录名仍叫「情报台」，正式名 **见微**（见微知著）。当前版本 **0.1.1**，更新见 [CHANGELOG.md](CHANGELOG.md)。
+> 目录名仍叫「情报台」，正式名 **见微**（见微知著）。当前版本 **0.1.2**，更新见 [CHANGELOG.md](CHANGELOG.md)。
 
 ![界面](assets/screenshot.png)
 
@@ -15,6 +15,23 @@
 - [配置与接口](docs/03-配置与接口.md)
 - [决策与坑](docs/04-决策与坑.md)
 - [路线图](docs/05-路线图.md)
+
+## 安装（首次）
+
+1. 安装 Python 3.10+（**不需要任何第三方包**）。
+2. 把 `config.example.json` 复制为 `config.json`，按需改：
+   - 用云端：填 `deepseek.api_key`（也可以启动后在界面里填）；
+   - 用本地模型：填 `local_model.exe` 和 `local_model.model`（llama.cpp 的 `llama-server` + GGUF）。
+3. 双击 `启动情报台.vbs`。会用 Edge 应用窗口打开；没有 Edge 就用默认浏览器。
+4. 右上角「设置」里点「测试搜索 / 测试在线 LLM」确认连通。
+
+本地模型可选；不配本地模型就纯云端跑（设置里关掉“自动拉起本地模型”）。
+
+## 安全
+
+- 本地服务只监听 `127.0.0.1:5360`，**没有鉴权**，不要暴露到公网。
+- API key 只存在本机 `config.json`，仓库与界面都不含明文（界面只显示掩码）。
+- 抓取与翻译默认本地优先；只有本地不可用才回退云端。
 
 ## 怎么用（不碰命令）
 
@@ -84,3 +101,7 @@ key 依次取：环境变量 `DEEPSEEK_API_KEY` → `config.json` 的 `search.ap
 任务计划程序里建一个每天 8:00 的任务，动作：
 `pythonw.exe D:\deepseek-files\情报台\intel.py`
 （只生成简报文件，不弹界面；界面下次打开会读到新数据。）
+
+## License
+
+MIT，见 [LICENSE](LICENSE)。

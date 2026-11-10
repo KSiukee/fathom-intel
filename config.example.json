@@ -1,6 +1,7 @@
 {
   "hours": 48,
   "max_items": 80,
+  "per_source": 8,
   "keywords": [
     "DeepSeek",
     "harness",
@@ -40,8 +41,8 @@
     "fallback": true
   },
   "local_model": {
-    "exe": "D:/models/runtime/llama-b12211/llama-server.exe",
-    "model": "D:/models/dsv4p-qwen35-9b-heretic/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.Q6_K.gguf",
+    "exe": "C:/path/to/llama-server.exe",
+    "model": "C:/path/to/model.gguf",
     "port": 8099,
     "ctx": 262144,
     "ngl": 99,
