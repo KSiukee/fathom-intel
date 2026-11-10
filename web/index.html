@@ -124,6 +124,14 @@ button,input{font:inherit;color:inherit}
 @keyframes spin{to{transform:rotate(360deg)}}
 .modal{position:fixed;inset:0;background:var(--overlay,rgba(20,18,15,.35));display:none;align-items:center;justify-content:center;z-index:30}
 .modal.on{display:flex}
+.onboard{max-width:520px;padding:26px 28px 22px}
+.ob-badge{display:inline-block;align-self:flex-start;width:max-content;margin-right:auto;font-size:11px;letter-spacing:.12em;color:var(--accent);background:var(--accent-soft);border-radius:10px;padding:1px 8px}
+.onboard h2{margin:12px 0 4px;font:600 26px var(--font-serif)}
+.ob-sub{color:var(--weak);font-size:13px;margin:0 0 16px}
+.ob-steps{margin:0 0 20px;padding-left:22px;color:var(--ink-soft);font-size:13.5px;line-height:1.9}
+.ob-steps b{color:var(--ink);margin-right:8px}
+.ob-steps span{color:var(--weak);font-size:12.5px}
+.ob-actions{display:flex;gap:8px;justify-content:flex-end}
 .modal-box{width:min(620px,94vw);max-height:90vh;background:var(--paper);border:1px solid var(--line);border-radius:8px;box-shadow:0 20px 60px var(--shadow);display:flex;flex-direction:column}
 .modal-head{display:flex;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
 .modal-body{overflow:auto;padding:14px 18px}
@@ -234,6 +242,22 @@ button,input{font:inherit;color:inherit}
       <button class="btn" id="testChat">测试在线 LLM</button>
       <button class="btn" id="stopModel" style="display:none">停止本地模型</button>
       <button class="btn primary" id="saveSettings">保存</button>
+    </div>
+  </div>
+</div>
+<div class="modal" id="onboardModal">
+  <div class="modal-box onboard">
+    <div class="ob-badge">首次使用</div>
+    <h2>Fathom</h2>
+    <p class="ob-sub">三步开始你的第一份简报</p>
+    <ol class="ob-steps">
+      <li><b>填 API Key</b><span>DeepSeek key，或本地模型；纯云端也能跑</span></li>
+      <li><b>看一眼信源 / 标签</b><span>默认 12 个源；设置里可加 RSS、分大类</span></li>
+      <li><b>点「抓取」</b><span>1–2 分钟出简报，之后每天读、收藏、深挖</span></li>
+    </ol>
+    <div class="ob-actions">
+      <button class="btn primary" id="obStart">开始使用</button>
+      <button class="btn" id="obSettings">打开设置</button>
     </div>
   </div>
 </div>
@@ -511,6 +535,8 @@ document.addEventListener("click", async (e) => {
 
 const setModal = $("#settingsModal");
 $("#openSettings").onclick = async () => {
+  setModal.classList.add("on");
+  $("#setMsg").textContent = "读取配置…";
   const cfg = await (await fetch("/api/settings")).json();
   const ds = cfg.deepseek || {}, lm = cfg.local_model || {}, j = cfg.judge || {};
   $("#dsKey").value = "";
@@ -824,6 +850,19 @@ async function poll() {
     }
   } catch (e) { /* 忽略 */ }
 }
+async function maybeOnboarding() {
+  try {
+    const r = await (await fetch("/api/onboarding")).json();
+    if (r.show) $("#onboardModal").classList.add("on");
+  } catch (e) { /* 忽略 */ }
+}
+async function dismissOnboarding() {
+  $("#onboardModal").classList.remove("on");
+  try { await fetch("/api/onboarding", { method: "POST" }); } catch (e) { /* 忽略 */ }
+}
+$("#obStart").onclick = dismissOnboarding;
+$("#obSettings").onclick = async () => { await dismissOnboarding(); $("#openSettings").click(); };
+
 loadCategories();
 load().then(() => {
   lastStamp = (state.data.last_run || {}).finished_at || "";
@@ -834,6 +873,7 @@ load().then(() => {
   if (q.get("assistant")) openAssistant();
 });
 setInterval(poll, 5000);
+maybeOnboarding();
 </script>
 </body>
 </html>

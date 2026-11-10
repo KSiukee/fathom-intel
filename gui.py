@@ -192,44 +192,22 @@ def merge_settings(body: dict) -> dict:
 
 
 def local_alive() -> bool:
-    import urllib.request
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:8099/v1/models", timeout=2) as r:
-            return r.status == 200
-    except Exception:  # noqa: BLE001
-        try:
-            cfg = load_config()
-            base = cfg.get("translate", {}).get("base_url", "http://127.0.0.1:8099/v1")
-            with urllib.request.urlopen(base.rstrip("/") + "/models", timeout=2) as r:
-                return r.status == 200
-        except Exception:  # noqa: BLE001
-            return False
-
-
-def detect_models(api_key: str = "", base_url: str = "") -> dict:
-    import urllib.request
-    import intel
+    """0.3s TCP 探测（只探一次），避免设置页被 2s×2 的 HTTP 超时拖住。"""
+    import socket
     cfg = load_config()
-    ds = cfg.get("deepseek", {})
-    key = api_key or ds.get("api_key") or ""
-    if not key:
-        key, _ = intel.load_search_key(cfg)
-    if not key:
-        return {"ok": False, "error": "没有 API key"}
-    base = (base_url or ds.get("base_url") or "https://api.deepseek.com").rstrip("/")
-    if not base.endswith("/v1"):
-        base += "/v1"
+    base = cfg.get("translate", {}).get("base_url", "")
+    port = 8099
     try:
-        req = urllib.request.Request(base + "/models",
-                                     headers={"Authorization": "Bearer " + key,
-                                              "User-Agent": "intel-desk"})
-        with urllib.request.urlopen(req, timeout=25) as resp:
-            data = json.loads(resp.read().decode("utf-8", "replace"))
-        models = [m.get("id") for m in data.get("data", []) if m.get("id")]
-        default = "deepseek-flash" if "deepseek-flash" in models else (models[0] if models else "")
-        return {"ok": True, "models": models, "default": default}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        parsed = urllib.parse.urlparse(base)
+        if parsed.port:
+            port = parsed.port
+    except ValueError:
+        pass
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.05):
+            return True
+    except OSError:
+        return False
 
 
 def test_settings(target: str) -> dict:
@@ -438,6 +416,7 @@ def ask_article(cid: str, question: str) -> dict:
 
 
 TOPICS_PATH = ROOT / "topics.json"
+ONBOARD_PATH = DATA / "onboarded.json"
 ASSIST_PATH = DATA / "assistant.json"
 
 
@@ -684,6 +663,9 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/sources":
             self.send_json({"sources": load_config_sources()})
             return
+        if parsed.path == "/api/onboarding":
+            self.send_json({"show": not ONBOARD_PATH.exists()})
+            return
         if parsed.path == "/api/topics":
             self.send_json(load_topics())
             return
@@ -750,6 +732,11 @@ class Handler(BaseHTTPRequestHandler):
                 (ROOT / "sources.json").write_text(
                     json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
             self.send_json({"ok": True, "sources": load_config_sources()})
+            return
+        if self.path == "/api/onboarding":
+            DATA.mkdir(parents=True, exist_ok=True)
+            ONBOARD_PATH.write_text('{"done": true}', encoding="utf-8")
+            self.send_json({"ok": True})
             return
         if self.path == "/api/topics":
             length = int(self.headers.get("Content-Length") or 0)
