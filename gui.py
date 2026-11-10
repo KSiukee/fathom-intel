@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -78,6 +79,17 @@ def deepen_get(cid: str) -> dict:
 def db() -> sqlite3.Connection:
     DATA.mkdir(parents=True, exist_ok=True)
     return sqlite3.connect(DATA / "intel.db")
+
+
+def ensure_defaults() -> None:
+    """打包版/新目录首次运行：从包内复制默认信源与标签。"""
+    for name in ("sources.json", "topics.json"):
+        target = ROOT / name
+        if target.exists():
+            continue
+        src = BUNDLE / name
+        if src.exists():
+            shutil.copy2(src, target)
 
 
 def init_db() -> None:
@@ -589,6 +601,9 @@ def run_pipeline(category: str = "") -> None:
         return
     STATE.update(running=True, started=time.time(), error="", took=0.0)
     try:
+        if not load_config_sources():
+            STATE["error"] = "没有信源：先在设置里加 RSS，或恢复 sources.json"
+            return
         STATE["llm"] = ensure_llm()
         if getattr(sys, "frozen", False):
             # 打包版没有 python.exe 可调：直接进程内跑
@@ -845,6 +860,7 @@ def open_window(url: str) -> None:
 
 
 def main() -> int:
+    ensure_defaults()
     init_db()
     if getattr(sys, "frozen", False):
         DATA.mkdir(parents=True, exist_ok=True)

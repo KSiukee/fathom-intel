@@ -6,6 +6,9 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed `
   --name Fathom `
   --icon web/icon.ico `
   --add-data "web;web" `
+  --add-data "sources.json;." `
+  --add-data "topics.json;." `
+  --add-data "config.example.json;." `
   --hidden-import intel `
   --hidden-import deepen `
   gui.py
