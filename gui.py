@@ -417,6 +417,23 @@ def ask_article(cid: str, question: str) -> dict:
 
 TOPICS_PATH = ROOT / "topics.json"
 ONBOARD_PATH = DATA / "onboarded.json"
+
+
+def onboarding_needed() -> bool:
+    """已 dismiss、已有 last_run、或库里已有条目 → 都不算首次。"""
+    if ONBOARD_PATH.exists() or (DATA / "last_run.json").exists():
+        return False
+    try:
+        conn = sqlite3.connect(DATA / "intel.db")
+        try:
+            n = conn.execute("SELECT COUNT(*) FROM digest").fetchone()[0]
+        finally:
+            conn.close()
+        if n:
+            return False
+    except sqlite3.Error:
+        pass
+    return True
 ASSIST_PATH = DATA / "assistant.json"
 
 
@@ -580,6 +597,11 @@ def run_pipeline(category: str = "") -> None:
         return
     STATE.update(running=True, started=time.time(), error="", took=0.0)
     try:
+        try:
+            ONBOARD_PATH.parent.mkdir(parents=True, exist_ok=True)
+            ONBOARD_PATH.write_text('{"done": true}', encoding="utf-8")
+        except OSError:
+            pass
         if not load_config_sources():
             STATE["error"] = "没有信源：先在设置里加 RSS，或恢复 sources.json"
             return
@@ -664,7 +686,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"sources": load_config_sources()})
             return
         if parsed.path == "/api/onboarding":
-            self.send_json({"show": not ONBOARD_PATH.exists()})
+            self.send_json({"show": onboarding_needed()})
             return
         if parsed.path == "/api/topics":
             self.send_json(load_topics())
