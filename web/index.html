@@ -1,0 +1,838 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>情报台</title>
+<link rel="icon" href="/icon-256.png" type="image/png">
+<style>
+:root{
+  --paper:#faf7f2; --paper-dim:#f1ece3; --ink:#1c1a17; --ink-soft:#5b554d;
+  --weak:#6b6b6b; --line:#ddd5c8; --accent:#8a5a3b;
+  --accent-soft:rgb(138 90 59 / 14%); --hover:rgb(0 0 0 / 3.5%);
+  --danger:#b3261e; --ok:#2f6b45; --shadow:rgb(28 26 23 / 10%);
+  --font-ui:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+  --font-serif:"Noto Serif SC","Songti SC","SimSun",serif;
+}
+:root[data-theme="dark"]{
+  --paper:#1b1917; --paper-dim:#232120; --ink:#e6e1d8; --ink-soft:#a49c90;
+  --weak:#8d857a; --line:#3b3733; --accent:#c9946b;
+  --accent-soft:rgb(201 148 107 / 18%); --hover:rgb(255 255 255 / 5%);
+  --danger:#f08a80; --ok:#8fd0a8; --shadow:rgb(0 0 0 / 35%);
+}
+*{box-sizing:border-box}
+html{scrollbar-color:var(--line) transparent;scrollbar-width:thin}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:var(--line);border-radius:6px;border:2px solid var(--paper)}
+::-webkit-scrollbar-thumb:hover{background:var(--accent-soft)}
+::-webkit-scrollbar-track{background:transparent}
+html,body{height:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.6 var(--font-ui);overflow:hidden}
+button,input{font:inherit;color:inherit}
+.top{display:flex;align-items:center;gap:14px;height:56px;padding:0 18px;border-bottom:1px solid var(--line);background:var(--paper)}
+.brand{display:flex;align-items:center;gap:9px;font-weight:600;font-size:15px;letter-spacing:.04em}
+.seal{width:26px;height:26px;border-radius:4px;background:var(--accent);color:var(--paper);display:grid;place-items:center;font-family:var(--font-serif);font-weight:700}
+.tabs{display:flex;gap:2px;margin-left:6px}
+.tab{background:transparent;border:0;color:var(--ink-soft);padding:5px 10px;border-radius:4px;cursor:pointer}
+.tab.on{color:var(--accent);background:var(--accent-soft)}
+.spacer{flex:1}
+.meta{color:var(--weak);font-size:12px}
+.btn{background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:5px 12px;cursor:pointer;transition:background .15s,border-color .15s}
+.btn:hover{background:var(--paper-dim)}
+.btn.primary{border-color:var(--accent);color:var(--accent)}
+.btn:disabled{opacity:.5;cursor:default}
+.icon{padding:5px 9px}
+.layout{display:grid;grid-template-columns:232px minmax(0,1fr) 268px;height:calc(100% - 56px)}
+.side,.right{background:var(--paper-dim);overflow:auto;padding:14px 12px}
+.side{border-right:1px solid var(--line)}
+.right{border-left:1px solid var(--line)}
+.side-h{font-size:11px;letter-spacing:.12em;color:var(--weak);margin:14px 6px 7px}
+.side-h:first-child{margin-top:2px}
+.day{display:flex;justify-content:space-between;align-items:baseline;padding:6px 8px;border-radius:4px;cursor:pointer;color:var(--ink-soft)}
+.day:hover{background:var(--hover)}
+.day.on{background:var(--accent-soft);color:var(--accent)}
+.day b{font-weight:600;font-variant-numeric:tabular-nums}
+.day small{color:var(--weak);font-size:11px}
+.health{display:flex;justify-content:space-between;gap:8px;padding:3px 8px;font-size:12px;color:var(--ink-soft)}
+.health i{width:6px;height:6px;border-radius:50%;background:var(--ok);display:inline-block;margin-right:6px}
+.health.bad i{background:var(--danger)}
+.main{overflow:auto;padding:18px 22px 60px}
+.toolbar{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+#q{flex:1;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:7px 10px;outline:none}
+#q:focus{border-color:var(--accent)}
+#fetchCat{background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:6px 8px;color:var(--ink);outline:none;max-width:110px}
+#fetchCat:focus{border-color:var(--accent)}
+#sort{background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:6px 8px;color:var(--ink);outline:none}
+#sort:focus{border-color:var(--accent)}
+#count{color:var(--weak);font-size:12px;white-space:nowrap}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:14px 16px;margin-bottom:12px;box-shadow:0 1px 0 var(--shadow)}
+.thumb{width:100%;max-height:150px;object-fit:cover;border-radius:5px;margin-bottom:9px;border:1px solid var(--line);display:block}
+.card h3{margin:0 0 4px;font:600 17px/1.5 var(--font-serif);letter-spacing:.01em}
+.orig{color:var(--weak);font-size:11.5px;margin:0 0 8px;word-break:break-word}
+.chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px}
+.chip{font-size:11px;border:1px solid var(--line);border-radius:10px;padding:0 7px;color:var(--ink-soft);background:var(--paper)}
+.chip.src{color:var(--accent);border-color:var(--accent-soft);background:var(--accent-soft)}
+.chip.date{color:var(--weak)}
+.chip.judge{color:var(--ok);border-color:var(--line)}
+.toggle{display:flex;align-items:center;gap:5px;color:var(--weak);font-size:12px;white-space:nowrap;user-select:none}
+.sum{color:var(--ink-soft);font-size:13.5px;margin:2px 0 8px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.card.open .sum{-webkit-line-clamp:unset;display:block}
+.links{display:flex;flex-wrap:wrap;gap:10px;font-size:12px;border-top:1px dashed var(--line);padding-top:8px}
+.links a{color:var(--accent);text-decoration:none}
+.links a:hover{text-decoration:underline}
+.empty{color:var(--weak);text-align:center;padding:80px 0;font-size:13px}
+.stat{display:flex;justify-content:space-between;padding:4px 8px;font-size:12.5px;color:var(--ink-soft)}
+.stat b{font-variant-numeric:tabular-nums}
+.kw{display:flex;flex-wrap:wrap;gap:6px;padding:0 6px}
+.kw span{font-size:11.5px;border:1px solid var(--line);border-radius:10px;padding:0 7px;color:var(--ink-soft)}
+.hint{color:var(--weak);font-size:11.5px;padding:0 8px;margin:4px 0}
+.mini{background:transparent;border:0;color:var(--accent);font-size:11px;cursor:pointer;padding:0 2px}
+.tagchip{display:inline-flex;align-items:center;gap:4px;font-size:12px;border:1px solid var(--line);border-radius:10px;padding:1px 7px;margin:3px 4px 3px 0;color:var(--ink-soft)}
+.tagchip button{background:transparent;border:0;color:var(--weak);cursor:pointer;font-size:12px;padding:0}
+.catrow{border-top:1px dashed var(--line);padding:8px 0}
+.catrow:first-child{border-top:0}
+.catname{font-weight:600;font-size:13px;margin-bottom:4px}
+.catadd{background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:3px 7px;font-size:12px;color:var(--ink);width:130px}
+.msg{margin:8px 0;font-size:13px;line-height:1.7;white-space:pre-wrap}
+.msg .who{font-size:11px;color:var(--weak);margin-bottom:2px}
+.msg.user .bubble{background:var(--accent-soft);border-radius:6px;padding:6px 9px}
+.msg.bot .bubble{background:var(--paper-dim);border:1px solid var(--line);border-radius:6px;padding:7px 10px}
+.msg .acts{font-size:11.5px;color:var(--accent);margin-top:4px}
+.starbtn{background:transparent;border:0;color:var(--accent);font-size:15px;cursor:pointer;padding:0 4px;line-height:1}
+.starbtn:hover{transform:scale(1.15)}
+.deepen{margin-left:auto;background:transparent;border:1px solid var(--accent-soft);color:var(--accent);border-radius:10px;font-size:11.5px;padding:1px 9px;cursor:pointer}
+.deepen:hover{background:var(--accent-soft)}
+.drawer{position:fixed;top:56px;right:0;bottom:0;width:min(480px,92vw);background:var(--paper);border-left:1px solid var(--line);box-shadow:-8px 0 30px var(--shadow);transform:translateX(102%);transition:transform .22s ease;display:flex;flex-direction:column;z-index:20}
+.drawer.on{transform:none}
+.drawer-head{display:flex;align-items:center;gap:9px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.drawer-head b{font:600 15px var(--font-serif)}
+.drawer-body{overflow:auto;padding:16px 18px 40px;font-size:13.5px;line-height:1.75;color:var(--ink-soft)}
+.drawer-body h4{margin:16px 0 6px;font:600 13px var(--font-ui);color:var(--ink);letter-spacing:.03em}
+.drawer-body ul{margin:4px 0 10px;padding-left:20px}
+.drawer-body li{margin:3px 0}
+.drawer-body .brief{color:var(--ink);font-size:14px;background:var(--paper-dim);border:1px solid var(--line);border-radius:6px;padding:10px 12px}
+.drawer-body .src{font-size:12px;color:var(--weak);word-break:break-word}
+.drawer-body .src a{color:var(--accent);text-decoration:none}
+.drawer-body .muted{color:var(--weak);font-size:12px}
+.ask-bar{display:flex;gap:8px;padding:10px 14px;border-top:1px solid var(--line);background:var(--paper)}
+.ask-bar input{flex:1;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:7px 9px;color:var(--ink);outline:none}
+.ask-bar input:focus{border-color:var(--accent)}
+.qa{margin-top:14px;border-top:1px dashed var(--line);padding-top:10px}
+.qa .q{color:var(--accent);font-size:12.5px;margin-bottom:4px}
+.spinner{display:inline-block;width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;vertical-align:-2px;margin-right:6px}
+@keyframes spin{to{transform:rotate(360deg)}}
+.modal{position:fixed;inset:0;background:var(--overlay,rgba(20,18,15,.35));display:none;align-items:center;justify-content:center;z-index:30}
+.modal.on{display:flex}
+.modal-box{width:min(620px,94vw);max-height:90vh;background:var(--paper);border:1px solid var(--line);border-radius:8px;box-shadow:0 20px 60px var(--shadow);display:flex;flex-direction:column}
+.modal-head{display:flex;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
+.modal-body{overflow:auto;padding:14px 18px}
+.modal-body h4{margin:14px 0 8px;font-size:13px;color:var(--ink)}
+.modal-body label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--weak);margin:7px 0}
+.modal-body input[type=text],.modal-body input[type=password],.modal-body input[type=number],.modal-body input:not([type]){background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:6px 8px;color:var(--ink);outline:none}
+.modal-body input:focus{border-color:var(--accent)}
+.modal-body .check{flex-direction:row;align-items:center;gap:6px;font-size:12.5px;color:var(--ink-soft)}
+.row2{display:grid;grid-template-columns:1.4fr 1fr;gap:10px}
+.row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;align-items:end}
+.modal-foot{display:flex;align-items:center;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
+.muted{color:var(--weak);font-size:12px}
+.toast{position:fixed;right:18px;bottom:18px;background:var(--paper);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:4px;padding:9px 14px;box-shadow:0 6px 18px var(--shadow);font-size:12.5px;display:none}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="seal">情</span>情报台</div>
+  <nav class="tabs">
+    <button class="tab on" data-view="today">今日</button>
+    <button class="tab" data-view="stars">收藏</button>
+  </nav>
+  <div class="spacer"></div>
+  <div class="meta" id="meta">—</div>
+  <button class="btn" id="exportMd" title="导出收藏为 Markdown">导出 MD</button>
+  <button class="btn" id="exportJson" title="导出收藏为 JSON">导出 JSON</button>
+  <button class="btn" id="openAssistant">助手</button>
+  <button class="btn" id="openSettings">设置</button>
+  <select id="fetchCat" title="抓取范围"><option value="">全部类</option></select>
+  <button class="btn primary" id="refresh">抓取</button>
+  <button class="btn icon" id="theme" title="切换深浅色">◐</button>
+</header>
+<div class="layout">
+  <aside class="side">
+    <div class="side-h">日期</div><div id="dates"></div>
+    <div class="side-h">信源</div><div id="health"></div>
+  </aside>
+  <main class="main">
+    <div class="toolbar">
+      <input id="q" placeholder="筛选：关键词 / 来源 / 标题…">
+      <select id="sort" title="排序">
+        <option value="score">综合排序</option>
+        <option value="credible">可信度优先</option>
+        <option value="fresh">新鲜度优先</option>
+        <option value="time">最新发布</option>
+      </select>
+      <label class="toggle"><input type="checkbox" id="onlyNews" checked> 只看要闻</label>
+      <span id="count"></span>
+    </div>
+    <div id="list"></div>
+  </main>
+  <aside class="right">
+    <div class="side-h">今日</div><div id="stats"></div>
+    <div class="side-h">关键词 <button class="mini" id="editTopics">管理</button></div><div class="kw" id="kw"></div>
+    <div class="side-h">关于</div>
+    <p class="hint">本地抓取 · 本地 Qwen3.5-9B（翻译/判别/深挖）· 原文与译文并列保留。抓取在后台跑，约 1 分钟。</p>
+  </aside>
+</div>
+<div class="modal" id="settingsModal">
+  <div class="modal-box">
+    <div class="modal-head"><b>设置</b><span class="spacer"></span><button class="btn icon" id="closeSettings">✕</button></div>
+    <div class="modal-body">
+      <h4>DeepSeek（搜索 + 在线 LLM）</h4>
+      <label>API Key <input id="dsKey" type="password" placeholder="sk-...（保存后显示 ****）"></label>
+      <div class="row2">
+        <label>Base URL <input id="dsBase" placeholder="https://api.deepseek.com"></label>
+        <label>模型
+          <span style="display:flex;gap:6px">
+            <input id="dsModel" placeholder="deepseek-flash" style="flex:1">
+            <button class="btn" id="detectModels" style="padding:2px 8px">检测</button>
+          </span>
+          <select id="dsModelList" style="display:none;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:5px;color:var(--ink)"></select>
+        </label>
+      </div>
+      <label class="check"><input type="checkbox" id="onlineEnabled"> 深挖时用在线 LLM（否则用本地）</label>
+
+      <h4>本地模型（翻译 / 判别 / 深挖）</h4>
+      <label>llama-server 路径 <input id="lmExe" placeholder="D:/.../llama-server.exe"></label>
+      <label>模型文件 <input id="lmModel" placeholder="D:/.../*.gguf"></label>
+      <div class="row3">
+        <label>端口 <input id="lmPort" type="number"></label>
+        <label>上下文 <input id="lmCtx" type="number"></label>
+        <label>GPU 层 <input id="lmNgl" type="number"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="lmNoThink"> 关闭思考（Qwen3 必开，不然翻译慢 4 倍）</label>
+      <label class="check"><input type="checkbox" id="lmAutoStart"> 抓取时自动拉起本地模型（低配机器可关，全程走云端）</label>
+
+      <h4>判别阈值</h4>
+      <div class="row3">
+        <label>新鲜 ≥ <input id="judgeFresh" type="number" min="1" max="5"></label>
+        <label>可信 ≥ <input id="judgeCred" type="number" min="1" max="5"></label>
+        <label class="check"><input type="checkbox" id="judgeDrop"> 丢掉非新闻</label>
+      <label class="check"><input type="checkbox" id="strictMode"> 严格模式（时效≥4、可信≥3、只留一手/媒体）</label>
+      <label class="check"><input type="checkbox" id="crossDay"> 跨天去重（过去 7 天出现过的跳过）</label>
+      </div>
+
+      <h4>信源 <span class="muted">（RSS 可分配大类）</span></h4>
+      <div id="srcList"></div>
+      <div style="display:flex;gap:8px;margin-top:6px">
+        <button class="btn" id="addSrc">加一条</button>
+        <button class="btn" id="saveSrc">保存信源</button>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span id="setMsg" class="muted"></span><span class="spacer"></span>
+      <button class="btn" id="testLocal">测试本地</button>
+      <button class="btn" id="testSearch">测试搜索</button>
+      <button class="btn" id="testChat">测试在线 LLM</button>
+      <button class="btn" id="stopModel" style="display:none">停止本地模型</button>
+      <button class="btn primary" id="saveSettings">保存</button>
+    </div>
+  </div>
+</div>
+<div class="modal" id="topicsModal">
+  <div class="modal-box">
+    <div class="modal-head"><b>标签管理</b><span class="spacer"></span><button class="btn icon" id="closeTopics">✕</button></div>
+    <div class="modal-body" id="topicsBody"></div>
+    <div class="modal-foot">
+      <input id="newCat" placeholder="新大类名（如 科技 / 摄影）" style="flex:1;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:6px 8px;color:var(--ink)">
+      <button class="btn" id="addCat">加大类</button>
+      <button class="btn primary" id="saveTopics">保存</button>
+    </div>
+  </div>
+</div>
+<div class="modal" id="assistModal">
+  <div class="modal-box">
+    <div class="modal-head"><b>助手</b><span class="muted" style="margin-left:8px">没有文章指向，可以直接让它加标签/开抓</span><span class="spacer"></span><button class="btn icon" id="closeAssistant">✕</button></div>
+    <div class="modal-body" id="assistBody" style="min-height:280px"></div>
+    <div class="modal-foot">
+      <input id="assistInput" placeholder="比如：帮我加一些摄影领域的关键词，然后抓一下" style="flex:1;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:7px 9px;color:var(--ink)">
+      <button class="btn primary" id="assistSend">发送</button>
+    </div>
+  </div>
+</div>
+<div class="drawer" id="drawer">
+  <div class="drawer-head"><b id="drawerTitle">深挖</b><span class="spacer"></span><button class="btn icon" id="drawerClose">✕</button></div>
+  <div class="drawer-body" id="drawerBody"></div>
+  <div class="ask-bar"><input id="askInput" placeholder="就这篇问点什么…（会自己搜资料 + 开思考，约 1–2 分钟）"><button class="btn" id="askClear" title="清空这篇的问答历史">清空</button><button class="btn primary" id="askBtn">问</button></div>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+const $ = (s) => document.querySelector(s);
+const state = { data: null, date: "", filter: "", view: "today", stars: new Set(), starClusters: [], sort: localStorage.getItem("intel-sort") || "score" };
+const tierName = {1: "一手", 2: "媒体", 3: "社区"};
+
+function toast(msg, ms = 3200) {
+  const el = $("#toast");
+  el.textContent = msg;
+  el.style.display = "block";
+  clearTimeout(el._t);
+  el._t = setTimeout(() => (el.style.display = "none"), ms);
+}
+
+function fmtTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d)) return "";
+  return d.toLocaleString("zh-CN", {month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit"});
+}
+
+async function load(date = "") {
+  const r = await fetch("/api/digest" + (date ? "?date=" + encodeURIComponent(date) : ""));
+  const data = await r.json();
+  state.data = data;
+  state.date = data.day || date;
+  state.stars = new Set(data.stars || []);
+  renderMeta();
+  renderDates();
+  renderHealth();
+  renderStats();
+  renderList();
+}
+
+function renderMeta() {
+  const lr = state.data.last_run || {};
+  $("#meta").textContent = lr.finished_at
+    ? `上次抓取 ${lr.finished_at.replace("T", " ")} · ${lr.clusters || 0} 组`
+    : "还没有抓取过";
+}
+
+function renderDates() {
+  const box = $("#dates");
+  box.innerHTML = "";
+  (state.data.dates || []).forEach((d) => {
+    const el = document.createElement("div");
+    el.className = "day" + (d.day === state.date ? " on" : "");
+    el.innerHTML = `<b>${d.day}</b><small>${d.count} 组</small>`;
+    el.onclick = () => load(d.day);
+    box.appendChild(el);
+  });
+  if (!(state.data.dates || []).length) box.innerHTML = `<div class="hint">暂无归档</div>`;
+}
+
+function renderHealth() {
+  const box = $("#health");
+  box.innerHTML = "";
+  const health = (state.data.last_run || {}).health || [];
+  if (!health.length) { box.innerHTML = `<div class="hint">抓取后显示</div>`; return; }
+  health.forEach((h) => {
+    const bad = /失败|未知/.test(h.state);
+    const el = document.createElement("div");
+    el.className = "health" + (bad ? " bad" : "");
+    el.innerHTML = `<span><i></i>${h.name}</span><span>${h.state}</span>`;
+    box.appendChild(el);
+  });
+}
+
+function renderStats() {
+  const list = state.data.clusters || [];
+  const translated = list.filter((c) => c.title_zh).length;
+  const sources = new Set(list.map((c) => c.source));
+  const lr = state.data.last_run || {};
+  $("#stats").innerHTML = [
+    ["条目", `${list.length} 组`],
+    ["已翻译", `${translated} / ${list.length}`],
+    ["信源", `${sources.size} 个`],
+  ].map(([k, v]) => `<div class="stat"><span>${k}</span><b>${v}</b></div>`).join("");
+  const kws = (lr.keywords || []).slice(0, 12);
+  $("#kw").innerHTML = kws.map((k) => `<span>${k}</span>`).join("");
+}
+
+function renderList() {
+  const box = $("#list");
+  const onlyNews = $("#onlyNews").checked;
+  const source = state.view === "stars" ? state.starClusters : (state.data.clusters || []);
+  const list = source.filter((c) => {
+    const judged = c.fresh != null;
+    if (onlyNews && judged && (c.news === 0 || c.fresh < 3 || c.credible < 2)) return false;
+    if (!state.filter) return true;
+    const hay = `${c.title} ${c.title_zh} ${c.summary} ${c.summary_zh} ${c.source}`.toLowerCase();
+    return hay.includes(state.filter.toLowerCase());
+  });
+  const by = state.sort;
+  list.sort((a, b) => {
+    if (by === "credible") return (b.credible || 0) - (a.credible || 0) || (b.score || 0) - (a.score || 0);
+    if (by === "fresh") return (b.fresh || 0) - (a.fresh || 0) || (b.score || 0) - (a.score || 0);
+    if (by === "time") return new Date(b.published || 0) - new Date(a.published || 0);
+    return (b.score || 0) - (a.score || 0);
+  });
+  $("#count").textContent = `${list.length} 条`;
+  if (!list.length) {
+    box.innerHTML = `<div class="empty">还没有情报。点右上角「抓取」跑一轮。</div>`;
+    return;
+  }
+  box.innerHTML = list.map((c) => {
+    const title = c.title_zh || c.title;
+    const orig = c.title_zh ? `<div class="orig">${esc(c.title)}</div>` : "";
+    const sum = c.summary_zh || c.summary || "";
+    const links = (c.links || []).map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.source)}</a>`).join("");
+    const kw = (c.keywords || []).slice(0, 3).map((k) => `<span class="chip">${esc(k)}</span>`).join("");
+    return `<article class="card">
+      ${c.image ? `<img class="thumb" src="${esc(c.image)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ""}
+      <h3>${esc(title)}</h3>${orig}
+      <div class="chips">
+        <span class="chip src">${esc(c.source)}</span>
+        <span class="chip">${tierName[c.tier] || "媒体"}</span>
+        <span class="chip date">${fmtTime(c.published)}</span>
+        ${c.fresh ? `<span class="chip judge" title="${esc(c.why || "")}">时效 ${c.fresh}/5 · 可信 ${c.credible}/5</span>` : ""}${kw}
+      </div>
+      ${sum ? `<div class="sum">${esc(sum)}</div>` : ""}
+      <div class="links">${links || `<a href="${esc(c.links?.[0]?.url || "#")}" target="_blank">原文</a>`}
+        <button class="starbtn" data-cid="${c.cid}" title="收藏">${state.stars.has(c.cid) ? "★" : "☆"}</button>
+        <button class="deepen" data-cid="${c.cid}" data-title="${esc(title)}">深挖</button>
+      </div>
+    </article>`;
+  }).join("");
+  box.querySelectorAll(".card").forEach((el) => el.addEventListener("click", (e) => {
+    if (e.target.tagName === "A") return;
+    el.classList.toggle("open");
+  }));
+}
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+}
+
+async function refresh() {
+  const btn = $("#refresh");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = "抓取中…";
+  await fetch("/api/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ category: $("#fetchCat").value }) });
+  const started = Date.now();
+  const timer = setInterval(async () => {
+    const st = await (await fetch("/api/status")).json();
+    if (!st.running) {
+      clearInterval(timer);
+      btn.disabled = false;
+      btn.textContent = "抓取";
+      if (st.error) toast("抓取失败：" + st.error.slice(0, 160));
+      else toast(`抓取完成，用时 ${st.took}s`, 2400);
+      load(state.date);
+    } else if (Date.now() - started > 900000) {
+      clearInterval(timer);
+      btn.disabled = false;
+      btn.textContent = "抓取";
+      toast("抓取超时");
+    }
+  }, 1500);
+}
+
+const drawer = $("#drawer"), drawerBody = $("#drawerBody"), drawerTitle = $("#drawerTitle");
+$("#drawerClose").onclick = () => drawer.classList.remove("on");
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") drawer.classList.remove("on"); });
+
+function renderBrief(d) {
+  const sec = (title, items) => items && items.length
+    ? `<h4>${title}</h4><ul>${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
+  const sources = (d.sources || []).map((s, i) => {
+    const n = i + 1;
+    return `<div class="src">[${n}] <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></div>`;
+  }).join("");
+  drawerBody.innerHTML = `
+    <div class="brief">${esc(d.summary || "")}</div>
+    ${sec("关键事实", d.facts)}
+    ${sec("不同说法", d.angles)}
+    ${d.impact ? `<h4>为什么重要</h4><div>${esc(d.impact)}</div>` : ""}
+    ${sec("还不确定", d.unknowns)}
+    <h4>资料来源</h4>${sources || `<div class="muted">没有补到额外资料</div>`}
+    <div class="muted" style="margin-top:12px">生成于 ${esc(d.generated_at || "")} · 本地 qwen2.5:14b · 仅基于以上资料</div>`;
+}
+
+let currentCid = "";
+function renderHistory(history) {
+  (history || []).forEach((h) => {
+    const box = document.createElement("div");
+    box.className = "qa";
+    const cites = (h.sources || []).map((s, i) => `<div class="src">[${i + 1}] <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></div>`).join("");
+    box.innerHTML = `<div class="q">问：${esc(h.q)}</div><div class="a"><div style="white-space:pre-wrap">${esc(h.a)}</div>${cites ? `<div class="muted" style="margin-top:6px">来源</div>${cites}` : ""}</div>`;
+    drawerBody.appendChild(box);
+  });
+}
+
+async function openDeepen(cid, title) {
+  currentCid = cid;
+  drawerTitle.textContent = "深挖 · " + title;
+  drawer.classList.add("on");
+  drawerBody.innerHTML = `<div class="muted"><span class="spinner"></span>正在搜索补充资料并写简报（约 1–2 分钟，开思考）…</div>`;
+  await fetch("/api/deepen", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cid }) });
+  const timer = setInterval(async () => {
+    const st = await (await fetch("/api/deepen?cid=" + encodeURIComponent(cid))).json();
+    if (st.status === "done") {
+      clearInterval(timer);
+      renderBrief(st.data);
+      const h = await (await fetch("/api/ask?cid=" + encodeURIComponent(cid))).json();
+      renderHistory(h.history);
+    }
+    else if (st.status === "error") { clearInterval(timer); drawerBody.innerHTML = `<div class="muted">深挖失败：${esc(st.error)}</div>`; }
+  }, 1500);
+}
+
+document.querySelectorAll(".tab").forEach((t) => {
+  t.onclick = async () => {
+    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x === t));
+    state.view = t.dataset.view;
+    if (state.view === "stars") {
+      const r = await (await fetch("/api/stars")).json();
+      state.starClusters = r.clusters || [];
+      state.stars = new Set(r.cids || []);
+    }
+    renderList();
+  };
+});
+
+document.addEventListener("click", async (e) => {
+  const st = e.target.closest(".starbtn");
+  if (st) {
+    e.stopPropagation();
+    const r = await (await fetch("/api/star", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cid: st.dataset.cid, day: state.date }) })).json();
+    if (r.ok) {
+      state.stars = new Set(r.cids || []);
+      if (state.view === "stars") {
+        const rr = await (await fetch("/api/stars")).json();
+        state.starClusters = rr.clusters || [];
+      }
+      renderList();
+    }
+    return;
+  }
+  const b = e.target.closest(".deepen");
+  if (!b) return;
+  e.stopPropagation();
+  openDeepen(b.dataset.cid, b.dataset.title || "");
+});
+
+const setModal = $("#settingsModal");
+$("#openSettings").onclick = async () => {
+  const cfg = await (await fetch("/api/settings")).json();
+  const ds = cfg.deepseek || {}, lm = cfg.local_model || {}, j = cfg.judge || {};
+  $("#dsKey").value = "";
+  $("#dsKey").placeholder = ds.api_key ? ds.api_key : "sk-...";
+  $("#dsBase").value = ds.base_url || "";
+  $("#dsModel").value = ds.model || "";
+  $("#onlineEnabled").checked = !!(cfg.online_llm || {}).enabled;
+  $("#lmExe").value = lm.exe || "";
+  $("#lmModel").value = lm.model || "";
+  $("#lmPort").value = lm.port || 8099;
+  $("#lmCtx").value = lm.ctx || 16384;
+  $("#lmNgl").value = lm.ngl || 99;
+  $("#lmNoThink").checked = lm.no_think !== false;
+  $("#lmAutoStart").checked = lm.auto_start !== false;
+  $("#judgeFresh").value = j.min_fresh || 3;
+  $("#judgeCred").value = j.min_credible || 2;
+  $("#judgeDrop").checked = j.drop_non_news !== false;
+  $("#strictMode").checked = !!j.strict;
+  $("#crossDay").checked = (cfg.dedupe || {}).cross_day !== false;
+  $("#setMsg").textContent = cfg._local_alive ? "本地模型在跑" : "本地模型未起（抓取时会自动拉起）";
+  if (ds.api_key) detectModels();
+  const lmCfg = cfg.local_model || {};
+  $("#stopModel").style.display = (lmCfg.exe && lmCfg.model) ? "" : "none";
+  const srcResp = await (await fetch("/api/sources")).json();
+  srcData = srcResp.sources || [];
+  renderSources();
+  setModal.classList.add("on");
+};
+$("#closeSettings").onclick = () => setModal.classList.remove("on");
+setModal.addEventListener("click", (e) => { if (e.target === setModal) setModal.classList.remove("on"); });
+
+let srcData = [];
+
+function renderSources() {
+  const box = $("#srcList");
+  const opts = (CATS.length ? CATS : ["科技"]);
+  box.innerHTML = srcData.map((x, i) => `
+    <div class="catrow" style="display:grid;grid-template-columns:1.1fr 2fr .8fr auto;gap:6px;align-items:center">
+      <input data-src="name" data-i="${i}" value="${esc(x.name || "")}" placeholder="名称" style="background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:4px 6px;color:var(--ink)">
+      <input data-src="url" data-i="${i}" value="${esc(x.url || "")}" placeholder="RSS / 搜索 URL" style="background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:4px 6px;color:var(--ink)">
+      <select data-src="category" data-i="${i}" style="background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:4px;color:var(--ink)">
+        ${opts.map((n) => `<option ${x.category === n ? "selected" : ""}>${esc(n)}</option>`).join("")}
+      </select>
+      <button class="mini" data-delsrc="${i}">删</button>
+    </div>`).join("") || `<div class="muted">还没有信源</div>`;
+  box.querySelectorAll("[data-src]").forEach((el) => el.oninput = el.onchange = () => {
+    srcData[Number(el.dataset.i)][el.dataset.src] = el.value;
+  });
+  box.querySelectorAll("[data-delsrc]").forEach((b) => b.onclick = () => {
+    srcData.splice(Number(b.dataset.delsrc), 1);
+    renderSources();
+  });
+}
+
+$("#addSrc").onclick = () => {
+  srcData.push({ name: "", url: "", kind: "rss", tier: 2, lang: "en", category: (CATS[0] || "科技") });
+  renderSources();
+};
+$("#saveSrc").onclick = async () => {
+  const r = await (await fetch("/api/sources", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sources: srcData }) })).json();
+  if (r.ok) { srcData = r.sources || srcData; renderSources(); $("#setMsg").textContent = "信源已保存"; }
+};
+$("#stopModel").onclick = async () => {
+  $("#setMsg").textContent = "正在停止…";
+  const r = await (await fetch("/api/model/stop", { method: "POST" })).json();
+  $("#setMsg").textContent = r.ok ? "已停止本地模型" : "停止失败";
+  toast(r.ok ? "已停止 llama-server" : "停止失败");
+};
+
+async function detectModels() {
+  const r = await (await fetch("/api/settings/models", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_key: $("#dsKey").value.trim(), base_url: $("#dsBase").value.trim() }) })).json();
+  if (!r.ok) { $("#setMsg").textContent = "检测失败：" + (r.error || ""); return; }
+  const sel = $("#dsModelList");
+  sel.style.display = "";
+  sel.innerHTML = r.models.map((m) => `<option ${m === $("#dsModel").value ? "selected" : ""}>${esc(m)}</option>`).join("");
+  if (r.default) {
+    $("#dsModel").value = r.default;
+    sel.value = r.default;
+  }
+  $("#setMsg").textContent = `检测到 ${r.models.length} 个模型（默认 ${r.default || "无"}）`;
+}
+$("#detectModels").onclick = detectModels;
+$("#dsKey").addEventListener("blur", () => { if ($("#dsKey").value.trim()) detectModels(); });
+$("#dsModelList").onchange = (e) => { $("#dsModel").value = e.target.value; };
+
+$("#saveSettings").onclick = async () => {
+  const body = {
+    deepseek: { api_key: $("#dsKey").value.trim(), base_url: $("#dsBase").value.trim(), model: $("#dsModel").value.trim() },
+    online_llm: { enabled: $("#onlineEnabled").checked, use_for: ["deepen"] },
+    local_model: { exe: $("#lmExe").value.trim(), model: $("#lmModel").value.trim(),
+                   port: Number($("#lmPort").value) || 8099, ctx: Number($("#lmCtx").value) || 16384,
+                   ngl: Number($("#lmNgl").value) || 99, no_think: $("#lmNoThink").checked,
+                   auto_start: $("#lmAutoStart").checked },
+    judge: { min_fresh: Number($("#judgeFresh").value) || 3,
+             min_credible: Number($("#judgeCred").value) || 2,
+             drop_non_news: $("#judgeDrop").checked,
+             strict: $("#strictMode").checked },
+    dedupe: { cross_day: $("#crossDay").checked },
+  };
+  const r = await (await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
+  $("#dsKey").value = "";
+  $("#setMsg").textContent = r.ok ? "已保存" : "保存失败";
+};
+
+async function testTarget(target) {
+  $("#setMsg").textContent = "测试中…";
+  const r = await (await fetch("/api/settings/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target }) })).json();
+  $("#setMsg").textContent = r.ok ? `✓ ${r.detail || "通了"}（${r.ms}ms）` : `✗ ${r.error}`;
+}
+$("#testSearch").onclick = () => testTarget("search");
+$("#testChat").onclick = () => testTarget("chat");
+$("#testLocal").onclick = () => testTarget("local");
+
+async function askArticle() {
+  const q = $("#askInput").value.trim();
+  if (!q || !currentCid) return;
+  $("#askInput").value = "";
+  const box = document.createElement("div");
+  box.className = "qa";
+  box.innerHTML = `<div class="q">问：${esc(q)}</div><div class="a muted"><span class="spinner"></span>正在搜资料并思考（约 1–2 分钟）…</div>`;
+  drawerBody.appendChild(box);
+  drawerBody.scrollTop = drawerBody.scrollHeight;
+  const r = await (await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cid: currentCid, question: q }) })).json();
+  const a = box.querySelector(".a");
+  a.classList.remove("muted");
+  if (r.ok) {
+    const cites = (r.sources || []).map((s, i) => `<div class="src">[${i + 1}] <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></div>`).join("");
+    a.innerHTML = `<div style="white-space:pre-wrap">${esc(r.answer)}</div>` +
+      (cites ? `<div class="muted" style="margin-top:8px">来源 · ${r.took}s</div>${cites}` : "");
+  } else {
+    a.textContent = "失败：" + (r.error || "未知错误");
+  }
+  drawerBody.scrollTop = drawerBody.scrollHeight;
+}
+$("#askClear").onclick = async () => {
+  if (!currentCid) return;
+  await fetch("/api/ask/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cid: currentCid }) });
+  drawerBody.querySelectorAll(".qa").forEach((x) => x.remove());
+  toast("已清空这篇的问答");
+};
+$("#askBtn").onclick = askArticle;
+$("#askInput").addEventListener("keydown", (e) => { if (e.key === "Enter") askArticle(); });
+
+function download(name, text, type) {
+  const blob = new Blob([text], { type });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+async function exportStars(fmt) {
+  const r = await (await fetch("/api/stars")).json();
+  const list = r.clusters || [];
+  if (!list.length) { toast("还没有收藏"); return; }
+  const day = new Date().toISOString().slice(0, 10);
+  if (fmt === "json") {
+    download(`情报台收藏-${day}.json`, JSON.stringify({ exported_at: new Date().toISOString(), count: list.length, clusters: list }, null, 2), "application/json");
+    return;
+  }
+  const lines = [`# 情报台收藏 · ${day}`, "", `共 ${list.length} 条`, ""];
+  list.forEach((c, i) => {
+    lines.push(`## ${i + 1}. ${c.title_zh || c.title}`);
+    lines.push("");
+    if (c.title_zh) lines.push(`> ${c.title}`);
+    lines.push(`- 来源：${c.source} · 时效 ${c.fresh || "-"}/5 · 可信 ${c.credible || "-"}/5`);
+    if (c.summary_zh || c.summary) lines.push(`- 摘要：${c.summary_zh || c.summary}`);
+    (c.links || []).slice(0, 3).forEach((l) => lines.push(`- [${l.source}](${l.url})`));
+    lines.push("");
+  });
+  download(`情报台收藏-${day}.md`, lines.join("\n"), "text/markdown");
+}
+
+$("#exportMd").onclick = () => exportStars("md");
+$("#exportJson").onclick = () => exportStars("json");
+
+let topicsData = { categories: [] };
+
+function renderTopics() {
+  const box = $("#topicsBody");
+  box.innerHTML = topicsData.categories.map((c, ci) => `
+    <div class="catrow">
+      <div class="catname">${esc(c.name)} <button class="mini" data-delcat="${ci}">删除大类</button></div>
+      <div>${(c.tags || []).map((t, ti) => `<span class="tagchip">${esc(t)}<button data-del="${ci}:${ti}">×</button></span>`).join("")}</div>
+      <input class="catadd" data-add="${ci}" placeholder="加标签，回车">
+    </div>`).join("") || `<div class="muted">还没有大类</div>`;
+  box.querySelectorAll("[data-del]").forEach((b) => b.onclick = () => {
+    const [ci, ti] = b.dataset.del.split(":").map(Number);
+    topicsData.categories[ci].tags.splice(ti, 1);
+    renderTopics();
+  });
+  box.querySelectorAll("[data-delcat]").forEach((b) => b.onclick = () => {
+    topicsData.categories.splice(Number(b.dataset.delcat), 1);
+    renderTopics();
+  });
+  box.querySelectorAll("[data-add]").forEach((inp) => inp.onkeydown = (e) => {
+    if (e.key !== "Enter") return;
+    const v = inp.value.trim();
+    if (!v) return;
+    const c = topicsData.categories[Number(inp.dataset.add)];
+    c.tags = c.tags || [];
+    if (!c.tags.includes(v)) c.tags.push(v);
+    renderTopics();
+  });
+}
+
+async function openTopics() {
+  topicsData = await (await fetch("/api/topics")).json();
+  topicsData.categories = topicsData.categories || [];
+  renderTopics();
+  $("#topicsModal").classList.add("on");
+}
+$("#editTopics").onclick = openTopics;
+$("#closeTopics").onclick = () => $("#topicsModal").classList.remove("on");
+$("#addCat").onclick = () => {
+  const name = $("#newCat").value.trim();
+  if (!name) return;
+  topicsData.categories.push({ name, tags: [] });
+  $("#newCat").value = "";
+  renderTopics();
+};
+$("#saveTopics").onclick = async () => {
+  const r = await (await fetch("/api/topics", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ categories: topicsData.categories }) })).json();
+  if (r.ok) { toast("标签已保存"); $("#topicsModal").classList.remove("on"); loadCategories(); load(state.date); }
+};
+
+function addMsg(who, text, cls) {
+  const el = document.createElement("div");
+  el.className = "msg " + cls;
+  el.innerHTML = `<div class="who">${who}</div><div class="bubble">${esc(text)}</div>`;
+  $("#assistBody").appendChild(el);
+  $("#assistBody").scrollTop = $("#assistBody").scrollHeight;
+}
+
+async function openAssistant() {
+  $("#assistBody").innerHTML = "";
+  const r = await (await fetch("/api/assistant")).json();
+  (r.history || []).forEach((h) => {
+    addMsg("你", h.q, "user");
+    let extra = "";
+    if (h.added && h.added.length) extra += `新增标签：${h.added.join("、")}`;
+    if (h.fetch) extra += (extra ? " · " : "") + "已开始抓取";
+    if (h.via === "online") extra += (extra ? " · " : "") + "云端 Flash";
+    addMsg("助手", h.reply + (extra ? `\n（${extra}）` : ""), "bot");
+  });
+  $("#assistModal").classList.add("on");
+  setTimeout(() => $("#assistInput").focus(), 100);
+}
+
+async function sendAssistant() {
+  const msg = $("#assistInput").value.trim();
+  if (!msg) return;
+  $("#assistInput").value = "";
+  addMsg("你", msg, "user");
+  const btn = $("#assistSend");
+  btn.disabled = true;
+  addMsg("助手", "想想…", "bot");
+  const last = $("#assistBody").lastChild;
+  const r = await (await fetch("/api/assistant", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: msg }) })).json();
+  last.remove();
+  btn.disabled = false;
+  if (!r.ok) { addMsg("助手", "失败：" + (r.error || ""), "bot"); return; }
+  let extra = "";
+  if (r.added && r.added.length) extra += `新增标签：${r.added.join("、")}`;
+  if (r.fetch) extra += (extra ? " · " : "") + "已开始抓取";
+  if (r.via === "online") extra += (extra ? " · " : "") + "云端 Flash";
+  addMsg("助手", r.reply + (extra ? `\n（${extra}）` : ""), "bot");
+  if (r.fetch) { toast("已开始抓取，稍后自动刷新"); }
+}
+$("#openAssistant").onclick = openAssistant;
+$("#closeAssistant").onclick = () => $("#assistModal").classList.remove("on");
+$("#assistSend").onclick = sendAssistant;
+$("#assistInput").addEventListener("keydown", (e) => { if (e.key === "Enter") sendAssistant(); });
+
+$("#refresh").onclick = refresh;
+$("#q").oninput = (e) => { state.filter = e.target.value.trim(); renderList(); };
+$("#onlyNews").onchange = renderList;
+$("#sort").value = state.sort;
+$("#sort").onchange = (e) => {
+  state.sort = e.target.value;
+  localStorage.setItem("intel-sort", state.sort);
+  renderList();
+};
+$("#theme").onclick = () => {
+  const root = document.documentElement;
+  const next = root.dataset.theme === "dark" ? "light" : "dark";
+  root.dataset.theme = next;
+  localStorage.setItem("intel-theme", next);
+};
+if (localStorage.getItem("intel-theme") === "dark") document.documentElement.dataset.theme = "dark";
+let CATS = [];
+
+async function loadCategories() {
+  const t = await (await fetch("/api/topics")).json();
+  CATS = (t.categories || []).map((c) => c.name);
+  const sel = $("#fetchCat");
+  const cur = sel.value;
+  sel.innerHTML = `<option value="">全部类</option>` + CATS.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+  sel.value = cur;
+}
+
+let lastStamp = "";
+async function poll() {
+  try {
+    const st = await (await fetch("/api/status")).json();
+    const stamp = (st.last_run && st.last_run.finished_at) || "";
+    if (stamp && stamp !== lastStamp) {
+      lastStamp = stamp;
+      if (state.data && state.data.last_run && state.data.last_run.finished_at !== stamp) load(state.date);
+    }
+  } catch (e) { /* 忽略 */ }
+}
+loadCategories();
+load().then(() => {
+  lastStamp = (state.data.last_run || {}).finished_at || "";
+  const q = new URLSearchParams(location.search);
+  if (q.get("deepen")) openDeepen(q.get("deepen"), "");
+  if (q.get("settings")) $("#openSettings").click();
+  if (q.get("topics")) openTopics();
+  if (q.get("assistant")) openAssistant();
+});
+setInterval(poll, 5000);
+</script>
+</body>
+</html>

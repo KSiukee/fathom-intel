@@ -1,0 +1,105 @@
+[
+  {
+    "name": "OpenAI News",
+    "kind": "rss",
+    "url": "https://openai.com/news/rss.xml",
+    "tier": 1,
+    "lang": "en",
+    "category": "科技"
+  },
+  {
+    "name": "Google AI Blog",
+    "kind": "rss",
+    "url": "https://blog.google/technology/ai/rss/",
+    "tier": 1,
+    "lang": "en",
+    "category": "科技"
+  },
+  {
+    "name": "Hugging Face",
+    "kind": "rss",
+    "url": "https://huggingface.co/blog/feed.xml",
+    "tier": 1,
+    "lang": "en",
+    "category": "科技"
+  },
+  {
+    "name": "Simon Willison",
+    "kind": "rss",
+    "url": "https://simonwillison.net/atom/everything/",
+    "tier": 2,
+    "lang": "en",
+    "category": "科技"
+  },
+  {
+    "name": "The Verge AI",
+    "kind": "rss",
+    "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
+    "tier": 2,
+    "lang": "en",
+    "category": "科技"
+  },
+  {
+    "name": "TechCrunch AI",
+    "kind": "rss",
+    "url": "https://techcrunch.com/category/artificial-intelligence/feed/",
+    "tier": 2,
+    "lang": "en",
+    "category": "科技"
+  },
+  {
+    "name": "Hacker News",
+    "kind": "hn",
+    "url": "https://news.ycombinator.com/",
+    "tier": 2,
+    "lang": "en",
+    "category": "科技"
+  },
+  {
+    "name": "arXiv cs.AI/CL/LG",
+    "kind": "arxiv",
+    "url": "https://arxiv.org/",
+    "tier": 1,
+    "lang": "en",
+    "category": "科技"
+  },
+  {
+    "name": "GitHub Trending",
+    "kind": "github",
+    "url": "https://github.com/trending",
+    "tier": 2,
+    "lang": "en",
+    "category": "科技"
+  },
+  {
+    "name": "DeepSeek 搜索",
+    "kind": "search",
+    "url": "",
+    "tier": 2,
+    "lang": "auto",
+    "keywords": [
+      "DeepSeek",
+      "AI agent 开源",
+      "大模型 融资",
+      "AI coding harness"
+    ],
+    "count": 8,
+    "category": "*"
+  },
+  {
+    "name": "量子位",
+    "kind": "rss",
+    "url": "https://www.qbitai.com/feed",
+    "tier": 2,
+    "lang": "zh",
+    "category": "科技"
+  },
+  {
+    "name": "InfoQ 中文",
+    "kind": "rss",
+    "url": "https://www.infoq.cn/feed",
+    "tier": 2,
+    "lang": "zh",
+    "category": "科技"
+  }
+]

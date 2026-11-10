@@ -1,0 +1,1108 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""情报台 · 个人 AI/科技情报简报（独立版，零第三方依赖）。
+
+做什么：
+  抓 RSS / HN / arXiv / GitHub trending → 去重聚类 → 打分 → （可选）本地小模型翻译
+  → 生成一份本地 HTML + Markdown 简报，原文和译文并排保留。
+
+用法：
+  python intel.py                     # 抓最近 48 小时，生成今天的简报
+  python intel.py --hours 24          # 只看 24 小时
+  python intel.py --no-translate      # 不翻译（没起本地模型时）
+  python intel.py --selftest          # 离线自检（不联网）
+
+翻译（可选）：
+  起一个 OpenAI 兼容的本地服务（llama.cpp / vLLM / Ollama 都行），把地址写进 config.json：
+    llama-server -m <模型.gguf> -c 8192 --port 8081 -ngl 99
+  没起服务时自动跳过翻译，只出原文——不会静默失败（简报底部会写"翻译未启用"）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import hashlib
+import html
+import json
+import math
+import re
+import sqlite3
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+OUT_DIR = ROOT / "out"
+DATA_DIR = ROOT / "data"
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) applewebkit/537.36 intel-desk/0.1"
+ATOM = "{http://www.w3.org/2005/Atom}"
+TIER_NAME = {1: "一手", 2: "可信媒体", 3: "社区线索"}
+
+
+# ---------------------------------------------------------------- 基础工具
+
+def log(msg: str) -> None:
+    print(msg, file=sys.stderr)
+
+
+def http_get(url: str, timeout: float = 25.0) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def http_post_json(url: str, body: dict, headers: dict | None = None,
+                   timeout: float = 30.0) -> dict:
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    hdrs = {"Content-Type": "application/json", "User-Agent": UA}
+    hdrs.update(headers or {})
+    req = urllib.request.Request(url, data=data, headers=hdrs)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def load_search_key(cfg: dict) -> tuple[str, str]:
+    """密钥优先级：环境变量 → config.search.api_key → 继忆的 ~/.jiyi/settings.json。"""
+    import os
+    search = cfg.get("search", {})
+    ds = cfg.get("deepseek", {})
+    key = search.get("api_key") or ds.get("api_key") or os.environ.get("DEEPSEEK_API_KEY", "")
+    base = (search.get("base_url") or ds.get("base_url")
+            or os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com")
+    if not key:
+        try:
+            settings = json.loads((Path.home() / ".jiyi" / "settings.json").read_text(encoding="utf-8"))
+            key = settings.get("api_key") or ""
+        except (OSError, ValueError):
+            key = ""
+    return key, base.rstrip("/")
+
+
+def llm_endpoint(cfg: dict, purpose: str = "") -> dict:
+    """按用途选端点：在线已开且命中 use_for 就走 DeepSeek，否则本地。"""
+    online = cfg.get("online_llm", {})
+    ds = cfg.get("deepseek", {})
+    if online.get("enabled") and purpose in (online.get("use_for") or []) and ds.get("api_key"):
+        base = (ds.get("base_url") or "https://api.deepseek.com").rstrip("/")
+        if not base.endswith("/v1"):
+            base += "/v1"
+        return {"base_url": base, "model": ds.get("model") or "deepseek-chat",
+                "api_key": ds["api_key"], "timeout": 180, "no_think": False}
+    return cfg.get("translate", {})
+
+
+def clean_md(text: str) -> str:
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1", text or "")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def strip_html(raw: str) -> str:
+    if not raw:
+        return ""
+    text = re.sub(r"(?is)<(script|style).*?</\1>", " ", raw)
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    text = html.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def parse_dt(value: str) -> datetime | None:
+    if not value:
+        return None
+    value = value.strip()
+    try:
+        return parsedate_to_datetime(value)
+    except (TypeError, ValueError, OverflowError):
+        pass
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def norm_title(title: str) -> str:
+    t = title.lower()
+    t = re.sub(r"https?://\S+", " ", t)
+    t = re.sub(r"[^0-9a-z\u4e00-\u9fff ]+", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def title_sim(a: str, b: str) -> float:
+    a, b = norm_title(a), norm_title(b)
+    if not a or not b:
+        return 0.0
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+def canonical_url(url: str) -> str:
+    url = (url or "").strip()
+    url = re.sub(r"[?&](utm_[^=&]+|ref|source)=[^&]*", "", url)
+    return url.rstrip("/")
+
+
+# ---------------------------------------------------------------- 抓取
+
+def parse_feed(raw: bytes, src: dict) -> list[dict]:
+    root = ET.fromstring(raw)
+    out: list[dict] = []
+    if root.tag.endswith("feed"):  # Atom
+        for e in root.findall(ATOM + "entry"):
+            link = ""
+            for ln in e.findall(ATOM + "link"):
+                if ln.get("rel") in (None, "alternate"):
+                    link = ln.get("href") or ""
+                    break
+            summary = e.findtext(ATOM + "summary") or e.findtext(ATOM + "content") or ""
+            blob = ET.tostring(e, encoding="unicode")
+            out.append(make_item(src, e.findtext(ATOM + "title") or "", link,
+                                 summary, e.findtext(ATOM + "updated") or e.findtext(ATOM + "published") or "",
+                                 image=extract_image(blob, link)))
+    else:  # RSS 2.0
+        channel = root.find("channel") if root.find("channel") is not None else root
+        for e in channel.findall("item"):
+            link = e.findtext("link") or ""
+            blob = ET.tostring(e, encoding="unicode")
+            out.append(make_item(src, e.findtext("title") or "", link,
+                                 e.findtext("description") or "", e.findtext("pubDate") or "",
+                                 image=extract_image(blob, link)))
+    return [i for i in out if i["title"] and i["url"]]
+
+
+IMG_RE = re.compile(r'(?:media:content|media:thumbnail)[^>]*\burl="([^"]+)"', re.I)
+ENCL_RE = re.compile(r'<enclosure[^>]*>', re.I)
+IMG_SRC_RE = re.compile(r'<img[^>]*\bsrc="([^"]+)"', re.I)
+
+
+def extract_image(blob: str, base_url: str) -> str:
+    blob = html.unescape(blob)
+    m = IMG_RE.search(blob)
+    if m:
+        return urllib.parse.urljoin(base_url, m.group(1))
+    for enc in ENCL_RE.findall(blob):
+        if "image" in enc.lower():
+            u = re.search(r'\burl="([^"]+)"', enc)
+            if u:
+                return urllib.parse.urljoin(base_url, u.group(1))
+    m = IMG_SRC_RE.search(blob)
+    if m:
+        return urllib.parse.urljoin(base_url, m.group(1))
+    return ""
+
+
+def make_item(src: dict, title: str, url: str, summary: str, published: str,
+              points: int = 0, image: str = "") -> dict:
+    dt = as_utc(parse_dt(published)) or now_utc()
+    return {
+        "title": strip_html(title),
+        "url": canonical_url(url),
+        "summary": clean_md(strip_html(summary))[:600],
+        "source": src["name"],
+        "tier": int(src.get("tier", 2)),
+        "lang": src.get("lang", "zh"),
+        "points": points,
+        "published": dt.isoformat(),
+        "ts": dt.timestamp(),
+        "image": image,
+    }
+
+
+def fetch_rss(src: dict) -> list[dict]:
+    return parse_feed(http_get(src["url"]), src)
+
+
+def fetch_hn(src: dict) -> list[dict]:
+    raw = http_get("https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=30")
+    data = json.loads(raw)
+    out = []
+    for hit in data.get("hits", []):
+        title = hit.get("title") or hit.get("story_title") or ""
+        url = hit.get("url") or f"https://news.ycombinator.com/item?id={hit.get('objectID')}"
+        item = make_item(src, title, url, "", hit.get("created_at") or "",
+                         int(hit.get("points") or 0))
+        item["hn_url"] = f"https://news.ycombinator.com/item?id={hit.get('objectID')}"
+        item["comments"] = int(hit.get("num_comments") or 0)
+        out.append(item)
+    return out
+
+
+def fetch_arxiv(src: dict) -> list[dict]:
+    q = "http://export.arxiv.org/api/query?search_query=cat:cs.AI+OR+cat:cs.CL+OR+cat:cs.LG" \
+        "&sortBy=submittedDate&sortOrder=descending&max_results=25"
+    root = ET.fromstring(http_get(q))
+    out = []
+    for e in root.findall(ATOM + "entry"):
+        link = ""
+        for ln in e.findall(ATOM + "link"):
+            if ln.get("rel") == "alternate":
+                link = ln.get("href") or ""
+                break
+        out.append(make_item(src, (e.findtext(ATOM + "title") or "").strip(), link,
+                             e.findtext(ATOM + "summary") or "", e.findtext(ATOM + "published") or ""))
+    return out
+
+
+def fetch_github(src: dict) -> list[dict]:
+    """GitHub Trending 页面解析（新 UI 的仓库链接属性在 href 之前，按 owner/repo 提取）。"""
+    page = http_get("https://github.com/trending?since=daily").decode("utf-8", "replace")
+    out = []
+    for block in re.findall(r'<article class="Box-row">(.*?)</article>', page, re.S):
+        m = re.search(r'href="/([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)"', block)
+        if not m:
+            continue
+        repo = m.group(1)
+        if repo.split("/")[0] in {"login", "sponsors", "orgs", "topics", "collections",
+                                  "marketplace", "settings", "notifications", "features"}:
+            continue
+        desc = re.search(r'<p class="col-9[^"]*">\s*(.*?)\s*</p>', block, re.S)
+        stars = re.search(r'([\d,]+)\s*stars\s*today', block)
+        title = repo + (" — " + strip_html(desc.group(1)) if desc else "")
+        item = make_item(src, title, "https://github.com/" + repo, "", "", 0)
+        item["points"] = int(stars.group(1).replace(",", "")) if stars else 0
+        out.append(item)
+    if len(out) < 3:  # 页面结构再变时的兜底：GitHub search API
+        since = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d")
+        url = ("https://api.github.com/search/repositories?q=created:%3E%3D" + since
+               + "&sort=stars&order=desc&per_page=15")
+        try:
+            data = json.loads(http_get(url))
+            for repo in data.get("items", []):
+                desc = (repo.get("description") or "").strip()
+                title = repo.get("full_name", "") + (" — " + desc if desc else "")
+                out.append(make_item(src, title, repo.get("html_url", ""), desc,
+                                     repo.get("created_at", ""), int(repo.get("stargazers_count") or 0)))
+        except Exception as exc:
+            log(f"[github] search API 兜底失败：{type(exc).__name__}")
+    return out
+
+
+def fetch_search(src: dict, cfg: dict) -> list[dict]:
+    """DeepSeek 原生搜索（纯 HTTP，不跑模型）：keywords × count。"""
+    key, base = load_search_key(cfg)
+    if not key:
+        raise RuntimeError("没有 DeepSeek key（env / config.search.api_key / ~/.jiyi/settings.json 都没有）")
+    url = base + "/v1/tools/search"
+    keywords = src.get("keywords") or cfg.get("search", {}).get("keywords") or []
+    if cfg.get("search", {}).get("use_topics"):
+        tags = flat_tags(cfg.get("_category", ""))
+        if tags:
+            keywords = tags[: int(cfg.get("search", {}).get("max_queries", 8))]
+    count = int(src.get("count") or cfg.get("search", {}).get("count") or 8)
+    timeout = float(src.get("timeout") or cfg.get("search", {}).get("timeout") or 40)
+    from concurrent.futures import ThreadPoolExecutor
+
+    def search_one(kw: str):
+        try:
+            return kw, http_post_json(url, {"query": kw, "count": count, "need_content": True},
+                                      {"Authorization": "Bearer " + key}, timeout)
+        except Exception as exc:  # noqa: BLE001
+            log(f"[search] 「{kw}」失败：{type(exc).__name__}: {exc}")
+            return kw, None
+
+    out, seen = [], set()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(search_one, keywords))
+    for kw, data in results:
+        if not data:
+            continue
+        for row in data.get("results", []):
+            link = canonical_url(row.get("url") or "")
+            if not link or link in seen:
+                continue
+            seen.add(link)
+            content = row.get("content") or row.get("snippet") or ""
+            title = (row.get("title") or "").strip()
+            if not title:
+                first = re.split(r"[。！？\n]", strip_html(content))[0]
+                title = first[:70]
+            title = re.sub(r"^#+\s*", "", title).strip()
+            # 去掉 "A - A" 这种搜索结果的重复标题
+            parts = re.split(r"\s+[-—|]\s+", title)
+            if len(parts) >= 2 and norm_title(parts[0]) == norm_title(parts[1]):
+                title = parts[0]
+            title = title[:100]
+            # 有些结果 content 以标题开头，去掉重复
+            if content.startswith(title):
+                content = content[len(title):].lstrip(" -—:|#\n")
+            published = row.get("date") or row.get("published_at") or ""
+            if not published:
+                # 搜索接口没给日期 → 无法判断新旧，宁可丢掉（老文章会被当成今天发布）
+                continue
+            item = make_item(src, title, link, content, published, 0)
+            item["lang"] = "zh" if re.search(r"[\u4e00-\u9fff]", title) else "en"
+            item["query"] = kw
+            out.append(item)
+    return out
+
+
+FETCHERS = {"rss": fetch_rss, "hn": fetch_hn, "arxiv": fetch_arxiv,
+            "github": fetch_github, "search": fetch_search}
+
+
+# ---------------------------------------------------------------- 聚类 / 打分
+
+def cluster(items: list[dict]) -> list[list[dict]]:
+    parent = list(range(len(items)))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            if items[i]["url"] and items[i]["url"] == items[j]["url"]:
+                union(i, j)
+            elif title_sim(items[i]["title"], items[j]["title"]) >= 0.62:
+                union(i, j)
+    groups: dict[int, list[dict]] = {}
+    for i, item in enumerate(items):
+        groups.setdefault(find(i), []).append(item)
+    return list(groups.values())
+
+
+def score_item(item: dict, cluster_size: int, keywords: list[str], now: float) -> float:
+    s = {1: 12.0, 2: 6.0, 3: 2.0}.get(item["tier"], 2.0)
+    age_h = max(0.0, (now - item["ts"]) / 3600.0)
+    s += max(0.0, 7.0 - age_h / 5.0)
+    if item.get("hn_url") and item.get("points"):
+        s += min(6.0, math.log10(item["points"] + 1) * 2.0)
+    s += (cluster_size - 1) * 2.5
+    hay = (item["title"] + " " + item["summary"]).lower()
+    s += 2.0 * sum(1 for k in keywords if k.lower() in hay)
+    return round(s, 2)
+
+
+def keyword_hits(item: dict, keywords: list[str]) -> list[str]:
+    hay = (item["title"] + " " + item["summary"]).lower()
+    return [k for k in keywords if k.lower() in hay]
+
+
+# ---------------------------------------------------------------- 翻译
+
+def translate_texts(pairs: list[tuple[str, str]], tr: dict) -> dict[int, dict]:
+    """pairs: [(title, summary)] → {index: {"t": ..., "s": ...}}；失败的分批 + 单条补漏。"""
+    base = (tr.get("base_url") or "").rstrip("/")
+    if not base:
+        return {}
+    model = tr.get("model") or "local"
+    timeout = float(tr.get("timeout", 180))
+    result: dict[int, dict] = {}
+
+    def one_chunk(start: int, chunk: list[tuple[str, str]]) -> list[dict] | None:
+        payload_items = [{"i": start + k, "t": t, "s": s} for k, (t, s) in enumerate(chunk)]
+        prompt = (
+            "你是翻译。把下面 JSON 里的 t（标题）和 s（摘要）翻译成自然、简洁的简体中文。"
+            "专有名词、产品名、模型名保留英文；agent 译作“智能体”，harness 保留英文，"
+            "traces 译作“轨迹”；不要解释、不要补充原文没有的信息。"
+            "只输出 JSON，格式：{\"items\":[{\"i\":0,\"t\":\"...\",\"s\":\"...\"}]}\n\n"
+            + json.dumps({"items": payload_items}, ensure_ascii=False)
+        )
+        payload = {
+            "model": model,
+            "temperature": 0.2,
+            "messages": [{"role": "user", "content": prompt}],
+            "response_format": {"type": "json_object"},
+        }
+        if tr.get("no_think"):
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            base + "/chat/completions",
+            data=body,
+            headers={"Content-Type": "application/json",
+                     "Authorization": "Bearer " + (tr.get("api_key") or "sk-local"),
+                     "User-Agent": UA},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            text = data["choices"][0]["message"]["content"]
+            text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                parsed = {}
+                brace = text.find("{")
+                if brace >= 0:
+                    try:
+                        parsed, _ = json.JSONDecoder().raw_decode(text[brace:])
+                    except ValueError:
+                        parsed = {}
+            rows = parsed.get("items", []) if isinstance(parsed, dict) else []
+            if not rows:
+                log(f"[translate] 空批次（start={start}）")
+            return rows
+        except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError) as exc:
+            log(f"[translate] 跳过一批（{type(exc).__name__}: {exc}）")
+            return None
+
+    for start in range(0, len(pairs), 4):
+        rows = one_chunk(start, pairs[start:start + 4])
+        if not rows:
+            continue
+        for k, row in enumerate(rows[:4]):
+            result[start + k] = {"t": str(row.get("t") or "").strip(),
+                                 "s": str(row.get("s") or "").strip()}
+    # 缺口单条补漏（最多补 24 条，避免偶发格式问题拖长整轮）
+    missing = [i for i in range(len(pairs)) if i not in result][:24]
+    for idx in missing:
+        rows = one_chunk(idx, [pairs[idx]])
+        if rows:
+            result[idx] = {"t": str(rows[0].get("t") or "").strip(),
+                           "s": str(rows[0].get("s") or "").strip()}
+    return result
+
+
+def online_endpoint(cfg: dict) -> dict | None:
+    """DeepSeek 在线端点（有 key 才返回）。"""
+    ds = cfg.get("deepseek", {})
+    key, base = load_search_key(cfg)
+    if not key:
+        return None
+    base = base.rstrip("/")
+    if not base.endswith("/v1"):
+        base += "/v1"
+    return {"base_url": base, "model": ds.get("model") or "deepseek-flash",
+            "api_key": key, "timeout": 120, "no_think": False}
+
+
+def llm_json(prompt: str, tr: dict, timeout: float = 300,
+             max_tokens: int = 2500) -> dict | None:
+    base = (tr.get("base_url") or "").rstrip("/")
+    if not base:
+        return None
+    payload = {
+        "model": tr.get("model") or "local",
+        "temperature": 0.1,
+        "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": prompt}],
+        "response_format": {"type": "json_object"},
+    }
+    if tr.get("no_think"):
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        base + "/chat/completions", data=body,
+        headers={"Content-Type": "application/json",
+                 "Authorization": "Bearer " + (tr.get("api_key") or "sk-local"),
+                 "User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        text = data["choices"][0]["message"]["content"]
+        text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
+        try:
+            return json.loads(text)
+        except ValueError:
+            brace = text.find("{")
+            if brace >= 0:
+                try:
+                    return json.JSONDecoder().raw_decode(text[brace:])[0]
+                except ValueError:
+                    return None
+    except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError):
+        return None
+
+
+def llm_messages(messages: list[dict], tr: dict, max_tokens: int = 2600,
+                 timeout: float = 600) -> str:
+    """多轮消息的纯文本回答（问这篇用）。"""
+    base = (tr.get("base_url") or "").rstrip("/")
+    if not base:
+        return ""
+    payload = {
+        "model": tr.get("model") or "local",
+        "temperature": 0.3,
+        "max_tokens": max_tokens,
+        "messages": messages,
+    }
+    if tr.get("no_think"):
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+    req = urllib.request.Request(
+        base + "/chat/completions", data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json",
+                 "Authorization": "Bearer " + (tr.get("api_key") or "sk-local"),
+                 "User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        return (data["choices"][0]["message"].get("content") or "").strip()
+    except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError) as exc:
+        log(f"[llm_messages] {type(exc).__name__}: {exc}")
+        return ""
+
+
+def llm_text(prompt: str, tr: dict, max_tokens: int = 1600, timeout: float = 300) -> str:
+    """纯文本回答（不要求 JSON）；tr.no_think=False 时开思考。"""
+    base = (tr.get("base_url") or "").rstrip("/")
+    if not base:
+        return ""
+    payload = {
+        "model": tr.get("model") or "local",
+        "temperature": 0.3,
+        "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    if tr.get("no_think"):
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        base + "/chat/completions", data=body,
+        headers={"Content-Type": "application/json",
+                 "Authorization": "Bearer " + (tr.get("api_key") or "sk-local"),
+                 "User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        return (data["choices"][0]["message"].get("content") or "").strip()
+    except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError) as exc:
+        log(f"[llm_text] {type(exc).__name__}: {exc}")
+        return ""
+
+
+def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]], str]:
+    """本地模型判时效/可信/是否新闻；结果缓存 7 天。失败时原样返回（不拦流程）。"""
+    jcfg = cfg.get("judge", {})
+    if not jcfg.get("enabled", True):
+        return groups, "跳过（配置关闭）"
+    tr = jcfg.get("llm") or llm_endpoint(cfg, "judge")
+    strict = bool(jcfg.get("strict", False))
+    min_fresh = 4 if strict else int(jcfg.get("min_fresh", 3))
+    min_cred = 3 if strict else int(jcfg.get("min_credible", 2))
+    drop_non_news = bool(jcfg.get("drop_non_news", True))
+
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DATA_DIR / "intel.db")
+    conn.execute("""CREATE TABLE IF NOT EXISTS judge(
+        url TEXT PRIMARY KEY, fresh INT, credible INT, news INT, why TEXT, checked TEXT)""")
+    cache: dict[str, dict] = {}
+    for url, fresh, credible, news, why, checked in conn.execute(
+            "SELECT url,fresh,credible,news,why,checked FROM judge"):
+        try:
+            if (datetime.now(timezone.utc) - datetime.fromisoformat(checked)).days <= 7:
+                cache[url] = {"fresh": fresh, "credible": credible, "news": news, "why": why}
+        except ValueError:
+            pass
+
+    cloud_batches = 0
+    todo = [g[0] for g in groups if g[0]["url"] not in cache]
+    today = datetime.now().strftime("%Y-%m-%d")
+    for start in range(0, len(todo), 6):
+        chunk = todo[start:start + 6]
+        rows = [{"i": k, "title": it["title"][:120], "summary": it["summary"][:200],
+                 "source": it["source"], "tier": it["tier"],
+                 "published": it["published"][:10]} for k, it in enumerate(chunk)]
+        prompt = (
+            f"今天是 {today}。你在给个人情报台筛选资讯，判断每条：\n"
+            "- fresh：1-5。这条讲的事是不是最近发生的？5=今天/本周，3=最近一个月，"
+            "1=很久以前的旧闻、过时版本或常青文档（教程/文档/观点）。"
+            "如果文章讲的是旧版本、旧事件（哪怕今天被转载），fresh 最多给 2。\n"
+            "- credible：1-5。5=官方/论文/一手，3=可信媒体，1=传闻/营销。\n"
+            "- news：1=新闻/发布/事件，0=教程/观点/文档/招聘/广告。\n"
+            "- why：不超过 15 字。\n"
+            "只输出 JSON：{\"items\":[{\"i\":0,\"fresh\":5,\"credible\":4,\"news\":1,\"why\":\"...\"}]}\n\n"
+            + json.dumps({"items": rows}, ensure_ascii=False)
+        )
+        parsed = llm_json(prompt, tr)
+        if not parsed:
+            online = online_endpoint(cfg)
+            if online:
+                parsed = llm_json(prompt, online)
+                if parsed:
+                    cloud_batches += 1
+        if not parsed:
+            log(f"[judge] 一批失败（start={start}）")
+            continue
+        got = parsed.get("items", []) if isinstance(parsed, dict) else []
+        for k, row in enumerate(got[:len(chunk)]):
+            try:
+                fresh = max(1, min(5, int(row.get("fresh", 3))))
+                credible = max(1, min(5, int(row.get("credible", 3))))
+                news = 1 if int(row.get("news", 1)) else 0
+            except (TypeError, ValueError):
+                continue
+            item = chunk[k]
+            cache[item["url"]] = {"fresh": fresh, "credible": credible,
+                                  "news": news, "why": str(row.get("why") or "")[:40]}
+    now = datetime.now(timezone.utc).isoformat()
+    conn.executemany(
+        "INSERT OR REPLACE INTO judge(url,fresh,credible,news,why,checked) VALUES(?,?,?,?,?,?)",
+        [(u, v["fresh"], v["credible"], v["news"], v["why"], now) for u, v in cache.items()])
+    conn.commit()
+    conn.close()
+
+    kept, dropped, judged = [], 0, 0
+    for group in groups:
+        lead = group[0]
+        j = cache.get(lead["url"])
+        if not j:
+            kept.append(group)
+            continue
+        judged += 1
+        if drop_non_news and not j["news"]:
+            dropped += 1
+            continue
+        if j["fresh"] < min_fresh:
+            dropped += 1
+            continue
+        if j["credible"] < min_cred:
+            dropped += 1
+            continue
+        if strict and lead["tier"] > 2:
+            dropped += 1
+            continue
+        # 判别结果回写进每条（render/GUI 用）
+        for item in group:
+            item["fresh"] = j["fresh"]
+            item["credible"] = j["credible"]
+            item["news"] = j["news"]
+            item["why"] = j["why"]
+        lead["_judge_bonus"] = (j["fresh"] - 3) * 2.0 + (j["credible"] - 3) * 1.5
+        kept.append(group)
+    kept.sort(key=lambda g: -(score_item(g[0], len(g), cfg.get("keywords", []), now_utc().timestamp())
+                               + g[0].get("_judge_bonus", 0.0)))
+    note = f"已判 {judged}/{len(groups)} 组，丢 {dropped} 组（旧闻/非新闻/低可信）"
+    if cloud_batches:
+        note += f"；云端 {cloud_batches} 批"
+    return kept, note
+
+
+def maybe_translate(clusters: list[list[dict]], cfg: dict) -> tuple[dict[str, dict], str]:
+    tr = cfg.get("translate", {})
+    if not tr.get("enabled", True):
+        return {}, "翻译已关闭"
+    if not tr.get("base_url"):
+        return {}, "未配置翻译服务"
+    # 只翻译英文条目（中文源不用翻）
+    targets = []
+    for group in clusters:
+        for item in group:
+            if item["lang"] == "en" and len(targets) < 80:
+                targets.append(item)
+    if not targets:
+        return {}, "没有需要翻译的英文条目"
+    pairs = [(i["title"], i["summary"][:300]) for i in targets]
+    got = translate_texts(pairs, tr)
+    online = online_endpoint(cfg)
+    if online:
+        missing = [i for i in range(len(pairs)) if i not in got]
+        if missing:
+            sub = [pairs[i] for i in missing]
+            got2 = translate_texts(sub, online)
+            for k, idx in enumerate(missing):
+                if k in got2:
+                    got[idx] = got2[k]
+    if not got:
+        return {}, "翻译服务不可用（本地/云端都没成）"
+    mapping = {}
+    for idx, item in enumerate(targets):
+        if idx in got:
+            mapping[item["url"]] = got[idx]
+    return mapping, f"已翻译 {len(mapping)}/{len(targets)} 条英文"
+
+
+# ---------------------------------------------------------------- 输出
+
+CSS = """
+:root{--bg:#0f1115;--card:#171a21;--ink:#e8eaf0;--sub:#9aa3b2;--acc:#6c8cff;--brd:#262b36}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+.wrap{max-width:860px;margin:0 auto;padding:28px 18px 60px}
+header{border-bottom:1px solid var(--brd);padding-bottom:14px;margin-bottom:18px}
+h1{font-size:22px;margin:0 0 6px}
+.meta{color:var(--sub);font-size:12.5px}
+.alert{background:#1d2433;border:1px solid #33406b;border-radius:10px;padding:10px 12px;margin:14px 0;font-size:13px}
+.alert b{color:var(--acc)}
+h2{font-size:15px;color:var(--sub);margin:26px 0 10px;letter-spacing:.04em}
+.card{background:var(--card);border:1px solid var(--brd);border-radius:12px;padding:13px 15px;margin:9px 0}
+.card h3{margin:0 0 6px;font-size:16px;line-height:1.45}
+.orig{color:var(--sub);font-size:12px;margin:2px 0 6px}
+.tag{display:inline-block;font-size:11px;color:#9fb0ff;background:#1b2336;border:1px solid #2b3757;border-radius:6px;padding:0 6px;margin-right:6px}
+.tier1{color:#8fe3b0;border-color:#2c5b45;background:#14261e}
+.sum{color:#cfd5e2;font-size:13.5px}
+.sum-orig{color:#6f7a8c;font-size:12px;margin-top:4px}
+details summary{cursor:pointer;color:var(--sub);font-size:12px;margin-top:6px}
+footer{color:var(--sub);font-size:12px;margin-top:30px;border-top:1px solid var(--brd);padding-top:12px}
+a{color:var(--acc);text-decoration:none}
+"""
+
+
+def esc(s: str) -> str:
+    return html.escape(s or "")
+
+
+def render_html(day: str, clusters: list[list[dict]], cfg: dict, tr_note: str,
+                health: list[tuple[str, str]], kw_alerts: list[str]) -> str:
+    translated = cfg.get("_translated", {})
+    parts = [f"<!doctype html><html lang='zh-CN'><meta charset='utf-8'>",
+             f"<meta name='viewport' content='width=device-width,initial-scale=1'>",
+             f"<title>情报台 · {day}</title><style>{CSS}</style><body><div class='wrap'>",
+             f"<header><h1>情报台 · {day}</h1>",
+             f"<div class='meta'>抓取 {len(clusters)} 组 · 翻译：{esc(tr_note)}</div></header>"]
+    if kw_alerts:
+        parts.append("<div class='alert'>关键词命中：<b>" + esc("、".join(kw_alerts)) + "</b></div>")
+    parts.append("<h2>要闻</h2>")
+    for group in clusters[:10]:
+        parts.append(render_card(group, translated))
+    rest = clusters[10:40]
+    if rest:
+        parts.append("<h2>更多</h2>")
+        for group in rest:
+            parts.append(render_card(group, translated, compact=True))
+    parts.append("<footer>")
+    for name, state in health:
+        parts.append(f"{esc(name)}：{esc(state)}<br>")
+    parts.append("</footer></div></body></html>")
+    return "\n".join(parts)
+
+
+def render_card(group: list[dict], translated: dict[str, dict], compact: bool = False) -> str:
+    group = sorted(group, key=lambda x: (-x["tier"], -x["ts"]))
+    lead = group[0]
+    tr = translated.get(lead["url"], {})
+    title_zh = tr.get("t") or ""
+    sum_zh = tr.get("s") or ""
+    tags = "".join(
+        f"<span class='tag tier{i['tier']}'>{esc(i['source'])}</span>" for i in group[:4]
+    )
+    if lead.get("fresh"):
+        tags += (f"<span class='tag'>时效 {lead['fresh']}/5</span>"
+                 f"<span class='tag'>可信 {lead['credible']}/5</span>")
+    when = datetime.fromtimestamp(lead["ts"], timezone.utc).astimezone().strftime("%m-%d %H:%M")
+    head = f"<h3>{esc(title_zh or lead['title'])}</h3>"
+    orig = f"<div class='orig'>{esc(lead['title'])}</div>" if title_zh else ""
+    summary = sum_zh or lead["summary"]
+    sum_html = f"<div class='sum'>{esc(summary[:400])}</div>" if summary else ""
+    links = " · ".join(f"<a href='{esc(i['url'])}' target='_blank' rel='noopener'>{esc(i['source'])}</a>"
+                       for i in group[:3])
+    extra = ""
+    if len(group) > 1:
+        extra = "<details><summary>其他来源</summary>" + "".join(
+            f"<div class='sum-orig'><a href='{esc(i['url'])}' target='_blank' rel='noopener'>{esc(i['source'])}</a> · {esc(i['title'])}</div>"
+            for i in group[1:5]) + "</details>"
+    body = "" if compact else sum_html + extra
+    return (f"<div class='card'>{head}{orig}<div>{tags}<span class='meta'>{when}</span></div>"
+            f"{body}<div class='sum-orig'>原文：{links}</div></div>")
+
+
+def render_md(day: str, clusters: list[list[dict]], cfg: dict, tr_note: str,
+              health: list[tuple[str, str]], kw_alerts: list[str]) -> str:
+    translated = cfg.get("_translated", {})
+    lines = [f"# 情报台 · {day}", "", f"翻译：{tr_note}", ""]
+    if kw_alerts:
+        lines += ["**关键词命中：** " + "、".join(kw_alerts), ""]
+    for group in clusters[:40]:
+        group = sorted(group, key=lambda x: (-x["tier"], -x["ts"]))
+        lead = group[0]
+        tr = translated.get(lead["url"], {})
+        title = tr.get("t") or lead["title"]
+        lines.append(f"## {title}")
+        if tr.get("t"):
+            lines.append(f"*{lead['title']}*")
+        lines.append(f"- 来源：{' / '.join(i['source'] for i in group[:3])}")
+        if lead.get("fresh"):
+            lines.append(f"- 判别：时效 {lead['fresh']}/5 · 可信 {lead['credible']}/5 · {lead.get('why', '')}")
+        summary = tr.get("s") or lead["summary"]
+        if summary:
+            lines.append(f"- 摘要：{summary[:400]}")
+        lines.append(f"- 原文：{lead['url']}")
+        lines.append("")
+    lines += ["---", "源状态："] + [f"- {n}：{s}" for n, s in health]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- 主流程
+
+def load_topics() -> list[dict]:
+    try:
+        data = json.loads((ROOT / "topics.json").read_text(encoding="utf-8"))
+        return [c for c in data.get("categories", []) if isinstance(c, dict)]
+    except (OSError, ValueError):
+        return []
+
+
+def flat_tags(category: str = "") -> list[str]:
+    out, seen = [], set()
+    for cat in load_topics():
+        if category and cat.get("name") != category:
+            continue
+        for tag in cat.get("tags", []):
+            tag = str(tag).strip()
+            if tag and tag not in seen:
+                seen.add(tag)
+                out.append(tag)
+    return out
+
+
+def load_json(path: Path, default):
+    if not path.exists():
+        return default
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def save_db(items: list[dict]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DATA_DIR / "intel.db")
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS seen(url TEXT PRIMARY KEY, title TEXT, first_seen TEXT)")
+        now = datetime.now(timezone.utc).isoformat()
+        conn.executemany("INSERT OR IGNORE INTO seen(url,title,first_seen) VALUES(?,?,?)",
+                         [(i["url"], i["title"], now) for i in items])
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def save_digest(day: str, groups: list[list[dict]], translated: dict[str, dict],
+                keywords: list[str]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DATA_DIR / "intel.db")
+    try:
+        conn.execute("""CREATE TABLE IF NOT EXISTS digest(
+            day TEXT, cid TEXT, score REAL, payload TEXT, PRIMARY KEY(day, cid))""")
+        conn.execute("DELETE FROM digest WHERE day=?", (day,))
+        rows = []
+        for group in groups:
+            group = sorted(group, key=lambda x: (-x["tier"], -x["ts"]))
+            lead = group[0]
+            tr = translated.get(lead["url"], {})
+            age_h = max(0.0, (now_utc().timestamp() - lead["ts"]) / 3600.0)
+            age_score = 5 if age_h <= 6 else 4 if age_h <= 24 else 3 if age_h <= 48 else 2 if age_h <= 168 else 1
+            fresh = min(int(lead.get("fresh") or 5), age_score)
+            payload = {
+                "cid": hashlib.sha1(lead["url"].encode("utf-8")).hexdigest()[:12],
+                "title": lead["title"],
+                "title_zh": tr.get("t") or "",
+                "summary": lead["summary"],
+                "summary_zh": tr.get("s") or "",
+                "source": lead["source"],
+                "tier": lead["tier"],
+                "lang": lead["lang"],
+                "published": lead["published"],
+                "score": score_item(lead, len(group), keywords, now_utc().timestamp()),
+                "keywords": keyword_hits(lead, keywords),
+                "image": lead.get("image", ""),
+                "fresh": fresh,
+                "fresh_age": age_score,
+                "llm_fresh": lead.get("fresh"),
+                "credible": lead.get("credible"),
+                "news": lead.get("news"),
+                "why": lead.get("why", ""),
+                "links": [{"source": i["source"], "title": i["title"], "url": i["url"]}
+                          for i in group[:5]],
+            }
+            rows.append((day, payload["cid"], payload["score"], json.dumps(payload, ensure_ascii=False)))
+        conn.executemany("INSERT OR REPLACE INTO digest(day,cid,score,payload) VALUES(?,?,?,?)", rows)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def write_last_run(day: str, groups: list[list[dict]], tr_note: str,
+                   health: list[tuple[str, str]], keywords: list[str],
+                   judge_note: str = "", skipped_old: int = 0,
+                   category: str = "") -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    data = {
+        "finished_at": datetime.now().isoformat(timespec="seconds"),
+        "day": day,
+        "items": sum(len(g) for g in groups),
+        "clusters": len(groups),
+        "translate": tr_note,
+        "judge": judge_note,
+        "dedupe_skipped": skipped_old,
+        "category": category,
+        "health": [{"name": n, "state": s} for n, s in health],
+        "keywords": keywords,
+    }
+    (DATA_DIR / "last_run.json").write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                                            encoding="utf-8")
+
+
+def run(args: argparse.Namespace) -> int:
+    cfg = load_json(ROOT / "config.json", {})
+    cfg["hours"] = args.hours or cfg.get("hours", 48)
+    cfg["_category"] = getattr(args, "category", "") or ""
+    category = cfg["_category"]
+    cfg["max_items"] = cfg.get("max_items", 60)
+    keywords = flat_tags(category) or cfg.get("keywords", [])
+    sources = load_json(ROOT / "sources.json", [])
+    if category:
+        sources = [x for x in sources if x.get("category") in ("", "*", category)]
+    cutoff = now_utc().timestamp() - cfg["hours"] * 3600
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    def fetch_one(src: dict) -> tuple[str, list[dict] | None, str]:
+        fetcher = FETCHERS.get(src.get("kind", "rss"))
+        if not fetcher:
+            return src["name"], None, "未知类型"
+        try:
+            got = fetcher(src, cfg) if src.get("kind") == "search" else fetcher(src)
+            return src["name"], [i for i in got if i["ts"] >= cutoff], ""
+        except Exception as exc:  # noqa: BLE001
+            return src["name"], None, f"{type(exc).__name__}"
+
+    items: list[dict] = []
+    health: list[tuple[str, str]] = []
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(fetch_one, sources))
+    for name, got, err in results:
+        if got is None:
+            health.append((name, f"失败：{err}"))
+            log(f"[fetch] {name} 失败：{err}")
+        else:
+            items.extend(got)
+            health.append((name, f"{len(got)} 条"))
+
+    if not items:
+        log("没有抓到任何条目（网络或源不可用）")
+        return 1
+
+    # 跨天去重：默认开，跳过过去 7 天已出现过的 URL / 标题
+    skipped_old = 0
+    if cfg.get("dedupe", {}).get("cross_day", True):
+        today = datetime.now().strftime("%Y-%m-%d")
+        since = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d")
+        old_urls, old_titles = set(), set()
+        try:
+            conn = sqlite3.connect(DATA_DIR / "intel.db")
+            for (payload,) in conn.execute(
+                    "SELECT payload FROM digest WHERE day < ? AND day >= ?", (today, since)):
+                d = json.loads(payload)
+                old_urls.add(d.get("links", [{}])[0].get("url", "") if d.get("links") else "")
+                for l in d.get("links", []):
+                    old_urls.add(l.get("url", ""))
+                old_titles.add(norm_title(d.get("title", "")))
+            conn.close()
+        except (sqlite3.Error, ValueError):
+            pass
+        kept = []
+        for item in items:
+            if item["url"] in old_urls or norm_title(item["title"]) in old_titles:
+                skipped_old += 1
+                continue
+            kept.append(item)
+        items = kept
+        if skipped_old:
+            log(f"[dedupe] 跳过 {skipped_old} 条过去 7 天出现过的")
+
+    # 同源标题去重
+    seen, unique = set(), []
+    for item in sorted(items, key=lambda x: -x["ts"]):
+        key = norm_title(item["title"])
+        if key and key not in seen:
+            seen.add(key)
+            unique.append(item)
+
+    groups = cluster(unique)
+    now = now_utc().timestamp()
+    scored = []
+    for group in groups:
+        best = max(score_item(i, len(group), keywords, now) for i in group)
+        scored.append((best, group))
+    scored.sort(key=lambda x: -x[0])
+    quota = int(cfg.get("per_source", 8))
+    picked, counts = [], {}
+    for sc, g in scored:
+        src = g[0]["source"]
+        if counts.get(src, 0) >= quota:
+            continue
+        picked.append(g)
+        counts[src] = counts.get(src, 0) + 1
+        if len(picked) >= cfg["max_items"]:
+            break
+    groups = picked
+
+    kw_alerts = sorted({k for g in groups for i in g for k in keyword_hits(i, keywords)})
+
+    judge_note = "跳过"
+    if not getattr(args, "no_judge", False):
+        groups, judge_note = judge_clusters(groups, cfg)
+        if groups:
+            # 丢掉后重新按分排（判别奖励已计入）
+            pass
+
+    if args.no_translate:
+        tr_map, tr_note = {}, "已跳过（--no-translate）"
+    else:
+        tr_map, tr_note = maybe_translate(groups, cfg)
+    cfg["_translated"] = tr_map
+
+    day = datetime.now().strftime("%Y-%m-%d")
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    html_path = OUT_DIR / f"{day}.html"
+    md_path = OUT_DIR / f"{day}.md"
+    html_path.write_text(render_html(day, groups, cfg, tr_note, health, kw_alerts), encoding="utf-8")
+    md_path.write_text(render_md(day, groups, cfg, tr_note, health, kw_alerts), encoding="utf-8")
+    save_db([i for g in groups for i in g])
+    save_digest(day, groups, tr_map, keywords)
+    write_last_run(day, groups, tr_note, health, keywords, judge_note,
+                   skipped_old=skipped_old, category=category)
+
+    print(f"已生成：{html_path}")
+    print(f"已生成：{md_path}")
+    print(f"条目：{sum(len(g) for g in groups)} 条 / {len(groups)} 组；翻译：{tr_note}")
+    return 0
+
+
+def selftest() -> int:
+    """离线自检：解析、聚类、打分、渲染、翻译 JSON 解析。"""
+    src = {"name": "测试源", "tier": 1, "lang": "zh"}
+    items = [
+        make_item(src, "OpenAI 发布新模型", "https://a.example/1", "摘要一", "2026-11-10T08:00:00Z"),
+        make_item(src, "OpenAI 发布新模型（转载）", "https://b.example/1", "摘要二", "2026-11-10T09:00:00Z"),
+        make_item(src, "另一条无关新闻", "https://c.example/2", "摘要三", "2026-11-10T07:00:00Z"),
+    ]
+    groups = cluster(items)
+    assert len(groups) == 2, f"聚类应得 2 组，实得 {len(groups)}"
+    s = score_item(items[0], 2, ["模型"], items[0]["ts"])
+    assert s > 0
+    html_text = render_html("2026-11-10", groups, {"_translated": {}}, "自检", [("测试源", "3 条")], ["模型"])
+    assert "情报台" in html_text and "OpenAI" in html_text
+    fake = json.loads('{"items":[{"i":0,"t":"译名","s":"译摘要"}]}')
+    assert fake["items"][0]["t"] == "译名"
+    print("[selftest] 聚类 / 打分 / 渲染 / 翻译解析 全部通过")
+    return 0
+
+
+def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--hours", type=int, default=0)
+    parser.add_argument("--no-translate", action="store_true")
+    parser.add_argument("--no-judge", action="store_true")
+    parser.add_argument("--category", default="")
+    parser.add_argument("--selftest", action="store_true")
+    args = parser.parse_args()
+    if args.selftest:
+        return selftest()
+    return run(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

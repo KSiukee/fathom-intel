@@ -1,0 +1,77 @@
+# 见微 · 个人情报台
+
+> 目录名仍叫「情报台」，正式名 **见微**（见微知著）。当前版本 **0.1.0**，更新见 [CHANGELOG.md](CHANGELOG.md)。
+
+![界面](assets/screenshot.png)
+
+个人 AI/科技情报简报：抓 RSS / HN / arXiv / GitHub Trending / DeepSeek 搜索，
+去重聚类、按信源分级打分、本地小模型判时效与可信度、中英对照翻译，生成每日简报和图形界面。
+
+## 怎么用（不碰命令）
+
+双击 **情报台.lnk** 或 **启动情报台.vbs**。会起一个本地服务并打开应用窗口（Edge 的 app 模式，
+看起来像桌面软件）。窗口右上角 **抓取**：跑一轮抓取（会按需自动拉起本地翻译模型），跑完自动刷新。
+左边的日期列表就是归档；右上角 ◐ 切深浅色。
+
+> 重复双击不会起第二个服务：检测到端口已占用时只打开窗口。
+
+## 界面
+
+- 左栏：日期归档（每天多少组）、信源健康（哪条源抓了几条 / 失败）
+- 中栏：情报卡（中文标题 + 英文原文、来源/等级/时间、新鲜/可信评分、摘要、原文链接）
+  - 点卡片展开完整摘要
+  - 每张卡右下角 **深挖**：让模型去搜这条资讯的更多资料，写一份带引用的中文简报（抽屉里看）
+- 右栏：今日条数 / 翻译完成度 / 信源数 / 关键词
+- 顶部：上次抓取时间；「抓取」按钮后台跑，不卡界面；「只看要闻」默认开（隐藏旧闻/非新闻/低可信）
+
+## 判别（时效 + 可信）
+
+每轮抓完先让本地模型给每条打分（**先判后译**，省翻译量）：
+
+- `fresh` 1–5：这条讲的事是不是最近发生的（旧闻 / 过时版本 / 常青文档会低分）
+- `credible` 1–5：官方/论文/一手 高，传闻/营销 低
+- `news` 0/1：教程/观点/文档 不算新闻
+
+低于阈值（默认 fresh≥3、credible≥2、news=1）的直接丢掉；结果缓存 7 天，模型不可用时原样放行（不拦流程）。
+
+## 深挖
+
+点卡片右下角 **深挖**：
+
+1. 用这条的标题调 DeepSeek 原生搜索（`/v1/tools/search`，纯 HTTP，不烧 token）补 6 条资料；
+2. 本地 Qwen3.5-9B（Q6_K） 基于资料写 JSON 简报：一句话结论 / 关键事实（带 [编号]）/ 不同说法 / 为什么重要 / 还不确定 / 来源；
+3. 结果缓存在 `data/deepen/<cid>.json`，再次点开直接读缓存。
+
+## 命令行（可选）
+
+```powershell
+python intel.py                 # 抓最近 48 小时（config.json 的 hours）
+python intel.py --hours 24      # 只看 24 小时
+python intel.py --no-translate  # 不翻译
+python intel.py --no-judge      # 不判别
+python gui.py                   # 只起界面
+```
+
+产物：`out/YYYY-MM-DD.html`、`out/YYYY-MM-DD.md`，数据在 `data/intel.db`。
+
+## 翻译模型（本地）
+
+默认用 Ollama 里的 **Qwen3.5-9B（Q6_K）**（GGUF blob），由 `llama-server` 加载，端口 8081。
+`config.json` 的 `local_model` 指向 exe 和模型文件；GUI 的「抓取」会检测服务，没起就自动拉起
+（不弹黑框），起不来就跳过翻译并在简报里注明，不会静默失败。
+
+换模型：改 `local_model.model` 指向别的 GGUF，或把 `translate.base_url` 指向任意 OpenAI 兼容服务。
+
+## 信源
+
+`sources.json` 里每条：`name / kind(rss|hn|arxiv|github|search) / url / tier(1一手 2媒体 3社区) / lang`。
+`search` 类型用 DeepSeek 原生搜索 `POST {base}/v1/tools/search`（纯 HTTP，不跑模型），
+key 依次取：环境变量 `DEEPSEEK_API_KEY` → `config.json` 的 `search.api_key` → `~/.jiyi/settings.json`。
+
+**没日期的搜索结果会被丢掉**——搜索接口对老文章不给日期，留着会把旧闻当新闻。
+
+## 定时（可选）
+
+任务计划程序里建一个每天 8:00 的任务，动作：
+`pythonw.exe D:\deepseek-files\情报台\intel.py`
+（只生成简报文件，不弹界面；界面下次打开会读到新数据。）

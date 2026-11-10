@@ -1,0 +1,838 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""情报台 · 本地图形界面（仅标准库）。
+
+启动：双击 启动情报台.vbs（无控制台），或 python gui.py
+  - 内置一个本地 HTTP 服务（默认 127.0.0.1:5360）
+  - 页面是研墨风格的暖纸色，左栏日期 / 中栏情报卡 / 右栏统计
+  - 「抓取」按钮在后台跑 intel.py，跑完自动刷新
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+DATA = ROOT / "data"
+WEB = ROOT / "web"
+PORT = 5360
+STATE = {"running": False, "started": 0.0, "error": "", "took": 0.0}
+DEEPEN: dict[str, dict] = {}
+
+
+def deepen_start(cid: str) -> None:
+    if DEEPEN.get(cid, {}).get("running"):
+        return
+    try:
+        import deepen as dv
+        data = dv.cached(cid)
+        if data:
+            DEEPEN[cid] = {"running": False, "error": "", "data": data}
+            return
+    except Exception:  # noqa: BLE001
+        pass
+    DEEPEN[cid] = {"running": True, "error": ""}
+
+    def job() -> None:
+        try:
+            import deepen as dv
+            data = dv.deepen(cid)
+            DEEPEN[cid] = {"running": False, "error": "",
+                           "data": data if not data.get("error") else None,
+                           "fatal": data.get("error", "")}
+        except Exception as exc:  # noqa: BLE001
+            DEEPEN[cid] = {"running": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    threading.Thread(target=job, daemon=True).start()
+
+
+def deepen_get(cid: str) -> dict:
+    st = DEEPEN.get(cid) or {}
+    if st.get("running"):
+        return {"status": "running"}
+    if st.get("fatal"):
+        return {"status": "error", "error": st["fatal"]}
+    if st.get("error"):
+        return {"status": "error", "error": st["error"]}
+    try:
+        import deepen as dv
+        data = dv.cached(cid)
+        if data:
+            return {"status": "done", "data": data}
+    except Exception:  # noqa: BLE001
+        pass
+    return {"status": "none"}
+
+
+def db() -> sqlite3.Connection:
+    DATA.mkdir(parents=True, exist_ok=True)
+    return sqlite3.connect(DATA / "intel.db")
+
+
+def query(sql: str, args: tuple = ()) -> list[tuple]:
+    conn = db()
+    try:
+        return conn.execute(sql, args).fetchall()
+    finally:
+        conn.close()
+
+
+def dates() -> list[dict]:
+    rows = query("SELECT day, COUNT(*), MAX(score) FROM digest GROUP BY day ORDER BY day DESC")
+    return [{"day": d, "count": c} for d, c, _ in rows]
+
+
+def digest(day: str | None) -> dict:
+    if not day:
+        got = query("SELECT day FROM digest ORDER BY day DESC LIMIT 1")
+        day = got[0][0] if got else ""
+    rows = query("SELECT payload FROM digest WHERE day=? ORDER BY score DESC", (day,))
+    clusters = [json.loads(p) for (p,) in rows]
+    last = {}
+    try:
+        last = json.loads((DATA / "last_run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    return {"day": day, "clusters": clusters, "last_run": last,
+            "dates": dates(), "stars": star_cids()}
+
+
+CONFIG_PATH = ROOT / "config.json"
+
+
+def load_config() -> dict:
+    try:
+        return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_config(cfg: dict) -> None:
+    CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def public_settings() -> dict:
+    cfg = load_config()
+    ds = dict(cfg.get("deepseek", {}))
+    key = ds.get("api_key") or ""
+    if not key:
+        try:
+            import intel
+            key, _ = intel.load_search_key(cfg)
+        except Exception:  # noqa: BLE001
+            key = ""
+    ds["api_key"] = ("****" + key[-4:]) if len(key) > 8 else ("****" if key else "")
+    cfg["deepseek"] = ds
+    cfg["_local_alive"] = local_alive()
+    return cfg
+
+
+def merge_settings(body: dict) -> dict:
+    cfg = load_config()
+    for section in ("deepseek", "local_model", "judge", "online_llm", "dedupe"):
+        incoming = body.get(section)
+        if not isinstance(incoming, dict):
+            continue
+        cur = cfg.setdefault(section, {})
+        for k, v in incoming.items():
+            if k == "api_key" and (not v or str(v).startswith("****")):
+                continue  # 掩码/空 = 不改
+            cur[k] = v
+    save_config(cfg)
+    # 本地端点变了就同步翻译端点端口
+    lm = cfg.get("local_model", {})
+    tr = cfg.setdefault("translate", {})
+    if lm.get("port"):
+        tr["base_url"] = f"http://127.0.0.1:{lm['port']}/v1"
+    if "no_think" in lm:
+        tr["no_think"] = bool(lm["no_think"])
+    save_config(cfg)
+    return cfg
+
+
+def local_alive() -> bool:
+    import urllib.request
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8099/v1/models", timeout=2) as r:
+            return r.status == 200
+    except Exception:  # noqa: BLE001
+        try:
+            cfg = load_config()
+            base = cfg.get("translate", {}).get("base_url", "http://127.0.0.1:8099/v1")
+            with urllib.request.urlopen(base.rstrip("/") + "/models", timeout=2) as r:
+                return r.status == 200
+        except Exception:  # noqa: BLE001
+            return False
+
+
+def detect_models(api_key: str = "", base_url: str = "") -> dict:
+    import urllib.request
+    import intel
+    cfg = load_config()
+    ds = cfg.get("deepseek", {})
+    key = api_key or ds.get("api_key") or ""
+    if not key:
+        key, _ = intel.load_search_key(cfg)
+    if not key:
+        return {"ok": False, "error": "没有 API key"}
+    base = (base_url or ds.get("base_url") or "https://api.deepseek.com").rstrip("/")
+    if not base.endswith("/v1"):
+        base += "/v1"
+    try:
+        req = urllib.request.Request(base + "/models",
+                                     headers={"Authorization": "Bearer " + key,
+                                              "User-Agent": "intel-desk"})
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        models = [m.get("id") for m in data.get("data", []) if m.get("id")]
+        default = "deepseek-flash" if "deepseek-flash" in models else (models[0] if models else "")
+        return {"ok": True, "models": models, "default": default}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def test_settings(target: str) -> dict:
+    import time as _t
+    cfg = load_config()
+    ds = cfg.get("deepseek", {})
+    import intel
+    key, base = intel.load_search_key(cfg)
+    base = base.rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3]
+    if target == "search":
+        if not key:
+            return {"ok": False, "error": "没有填 API key"}
+        t0 = _t.time()
+        try:
+            data = intel.http_post_json(base + "/v1/tools/search",
+                                        {"query": "DeepSeek Harness", "count": 1, "need_content": True},
+                                        {"Authorization": "Bearer " + key}, 25)
+            n = len(data.get("results", []))
+            return {"ok": True, "ms": int((_t.time() - t0) * 1000), "detail": f"搜索通了，返回 {n} 条"}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    if target == "chat":
+        if not key:
+            return {"ok": False, "error": "没有填 API key"}
+        t0 = _t.time()
+        try:
+            body = {"model": ds.get("model") or "deepseek-chat", "max_tokens": 8,
+                    "messages": [{"role": "user", "content": "只回复 OK"}]}
+            data = intel.http_post_json(base + "/v1/chat/completions", body,
+                                        {"Authorization": "Bearer " + key}, 40)
+            reply = data["choices"][0]["message"]["content"].strip()
+            return {"ok": True, "ms": int((_t.time() - t0) * 1000), "detail": f"模型回复：{reply[:40]}"}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    if target == "local":
+        import urllib.request
+        base_url = cfg.get("translate", {}).get("base_url", "")
+        t0 = _t.time()
+        try:
+            with urllib.request.urlopen(base_url.rstrip("/") + "/models", timeout=5) as r:
+                data = json.loads(r.read().decode("utf-8", "replace"))
+            name = (data.get("data") or [{}])[0].get("id", "")
+            return {"ok": True, "ms": int((_t.time() - t0) * 1000), "detail": f"本地模型在跑：{name}"}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    return {"ok": False, "error": "未知测试目标"}
+
+
+ASK_DIR = DATA / "ask"
+
+
+def ask_history(cid: str) -> list[dict]:
+    path = ASK_DIR / f"{cid}.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("history", [])
+    except (OSError, ValueError):
+        return []
+
+
+def ask_save(cid: str, history: list[dict]) -> None:
+    ASK_DIR.mkdir(parents=True, exist_ok=True)
+    (ASK_DIR / f"{cid}.json").write_text(
+        json.dumps({"cid": cid, "history": history[-30:]}, ensure_ascii=False, indent=2),
+        encoding="utf-8")
+
+
+def star_conn() -> sqlite3.Connection:
+    conn = db()
+    conn.execute("CREATE TABLE IF NOT EXISTS star(cid TEXT PRIMARY KEY, day TEXT, created TEXT)")
+    return conn
+
+
+def star_toggle(cid: str, day: str = "") -> bool:
+    conn = star_conn()
+    try:
+        row = conn.execute("SELECT cid FROM star WHERE cid=?", (cid,)).fetchone()
+        if row:
+            conn.execute("DELETE FROM star WHERE cid=?", (cid,))
+            conn.commit()
+            return False
+        conn.execute("INSERT INTO star(cid,day,created) VALUES(?,?,?)",
+                     (cid, day, json.dumps(time.time())))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def star_cids() -> list[str]:
+    conn = star_conn()
+    try:
+        return [r[0] for r in conn.execute("SELECT cid FROM star ORDER BY created DESC")]
+    finally:
+        conn.close()
+
+
+def starred_clusters() -> list[dict]:
+    conn = star_conn()
+    try:
+        rows = conn.execute(
+            "SELECT cid FROM star ORDER BY created DESC").fetchall()
+    finally:
+        conn.close()
+    out = []
+    conn = db()
+    try:
+        for (cid,) in rows:
+            row = conn.execute(
+                "SELECT payload FROM digest WHERE cid=? ORDER BY day DESC LIMIT 1", (cid,)
+            ).fetchone()
+            if row:
+                out.append(json.loads(row[0]))
+    finally:
+        conn.close()
+    return out
+
+
+def ask_article(cid: str, question: str) -> dict:
+    """问这篇：多路搜索补料 + 多轮历史 + 开思考，答案与来源落盘。"""
+    import time as _t
+    import intel
+    import deepen as dv
+    t0 = _t.time()
+    cfg = load_config()
+    item = dv.load_item(cid)
+    if not item:
+        return {"ok": False, "error": "找不到这条资讯"}
+
+    sources: list[dict] = []
+    seen: set[str] = set()
+
+    def add(src: dict) -> None:
+        url = src.get("url") or ""
+        if not url or url in seen:
+            return
+        seen.add(url)
+        sources.append({"title": src.get("title") or url, "url": url,
+                        "content": (src.get("content") or "")[:1400]})
+
+    cached = dv.cached(cid) or {}
+    for src in cached.get("sources") or []:
+        add(src)
+
+    queries = []
+    title = (item.get("title_zh") or item.get("title") or "").strip()
+    if title:
+        queries.append(title[:60])
+    q_short = re.sub(r"\s+", " ", question).strip()[:60]
+    if q_short and q_short != title:
+        queries.append(q_short)
+    for q in queries[:2]:
+        for src in dv.search_context(item, cfg, q) or []:
+            add(src)
+    if not sources:
+        for l in (item.get("links") or [])[:5]:
+            add({"title": l.get("title") or "", "url": l.get("url") or "", "content": ""})
+
+    parts = [
+        "标题：" + title,
+        "原文标题：" + (item.get("title") or ""),
+        "摘要：" + (item.get("summary_zh") or item.get("summary") or ""),
+    ]
+    for i, src in enumerate(sources[:8], 1):
+        parts.append(f"[{i}] {src['title']}\n{src['content']}\nURL: {src['url']}")
+
+    system = (
+        "你是资讯研究助理。只根据下面提供的资料回答，不要编造；资料里没有的就明确说“资料里没有找到”。\n"
+        "如果问题涉及数字计算，先把单位（万/亿/万亿）换算成数字再算，写出算式。\n"
+        "回答时在关键句后标来源编号，如 [2]；区分哪些是资料说的、哪些是你的推断。\n\n"
+        + "\n\n".join(parts)
+    )
+    history = ask_history(cid)
+    messages = [{"role": "system", "content": system}]
+    for h in history[-6:]:
+        messages.append({"role": "user", "content": h.get("q", "")})
+        messages.append({"role": "assistant", "content": h.get("a", "")})
+    messages.append({"role": "user", "content": question})
+
+    tr = dict(intel.llm_endpoint(cfg, "ask"))
+    tr["no_think"] = False
+    answer = intel.llm_messages(messages, tr, max_tokens=6000, timeout=600)
+    via = "local"
+    if not answer:
+        # 思考把 token 吃光时 content 会是空的：退回关思考再答一次
+        tr_fast = dict(tr, no_think=True)
+        answer = intel.llm_messages(messages, tr_fast, max_tokens=2000, timeout=400)
+    if not answer:
+        online = intel.online_endpoint(cfg)
+        if online:
+            online = dict(online, timeout=300)
+            answer = intel.llm_messages(messages, online, max_tokens=4000, timeout=300)
+            if answer:
+                via = "online"
+    if not answer:
+        return {"ok": False, "error": "模型没有返回内容（本地/云端都没成）"}
+
+    entry = {"q": question, "a": answer,
+             "sources": [{"title": x["title"], "url": x["url"]} for x in sources[:8]],
+             "t": round(_t.time() - t0, 1)}
+    history.append(entry)
+    ask_save(cid, history)
+    return {"ok": True, "answer": answer, "sources": entry["sources"],
+            "took": entry["t"], "turns": len(history), "via": via}
+
+
+TOPICS_PATH = ROOT / "topics.json"
+ASSIST_PATH = DATA / "assistant.json"
+
+
+def load_config_sources() -> list[dict]:
+    try:
+        return json.loads((ROOT / "sources.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def load_topics() -> dict:
+    try:
+        return json.loads(TOPICS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"categories": []}
+
+
+def save_topics(data: dict) -> None:
+    TOPICS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def assistant_history() -> list[dict]:
+    try:
+        return json.loads(ASSIST_PATH.read_text(encoding="utf-8")).get("history", [])
+    except (OSError, ValueError):
+        return []
+
+
+def assistant_save(history: list[dict]) -> None:
+    DATA.mkdir(parents=True, exist_ok=True)
+    ASSIST_PATH.write_text(json.dumps({"history": history[-40:]}, ensure_ascii=False, indent=2),
+                           encoding="utf-8")
+
+
+def assistant_chat(message: str) -> dict:
+    import intel
+    cfg = load_config()
+    data = load_topics()
+    cats = data.get("categories", [])
+    cat_lines = "\n".join(f"- {c.get('name')}: {'、'.join(c.get('tags', []))}" for c in cats)
+    prompt = (
+        "你是「情报台」的标签助手。用户会用自然语言让你给某个领域加关键词，或让你开始抓取。\n"
+        "当前分类与标签：\n" + (cat_lines or "（空）") + "\n\n"
+        f"用户说：{message}\n\n"
+        "只输出 JSON：{\"reply\":\"给用户看的一句话\","
+        "\"category\":\"要加进哪个大类（没有就新建，比如 摄影）\","
+        "\"add_tags\":[\"要新增的关键词\"],\"fetch\":true或false}\n"
+        "规则：关键词要具体、偏新闻（新品/发布/评测/行业动态），避免“摄影”这种泛主题词；"
+        "中英文都行、别太长；不要重复已有标签；"
+        "用户明确说“抓一下/开始抓/试试”时 fetch 才为 true；回复简洁。"
+    )
+    tr = dict(intel.llm_endpoint(cfg, "assistant"))
+    tr["no_think"] = True
+    parsed = intel.llm_json(prompt, tr, max_tokens=700, timeout=120)
+    via = "local"
+    if not parsed and cfg.get("online_llm", {}).get("fallback", True):
+        # 本地模型没起/超时 → 退回 DeepSeek（默认 flash）
+        key, base = intel.load_search_key(cfg)
+        if key:
+            base = base.rstrip("/")
+            if not base.endswith("/v1"):
+                base += "/v1"
+            online = {"base_url": base,
+                      "model": cfg.get("deepseek", {}).get("model") or "deepseek-flash",
+                      "api_key": key, "timeout": 90, "no_think": False}
+            parsed = intel.llm_json(prompt, online, max_tokens=700, timeout=90)
+            via = "online" if parsed else "local"
+    parsed = parsed or {}
+    reply = str(parsed.get("reply") or "好的").strip()
+    category = str(parsed.get("category") or "").strip()
+    add_tags = [str(t).strip() for t in (parsed.get("add_tags") or []) if str(t).strip()]
+
+    added = []
+    if add_tags:
+        target = None
+        for c in cats:
+            if c.get("name") == category:
+                target = c
+                break
+        if target is None:
+            target = {"name": category or "未分类", "tags": []}
+            cats.append(target)
+        existing = set(target.get("tags", []))
+        for tag in add_tags:
+            if tag not in existing:
+                target.setdefault("tags", []).append(tag)
+                existing.add(tag)
+                added.append(tag)
+        data["categories"] = cats
+        save_topics(data)
+
+    started = False
+    if parsed.get("fetch") and added and not STATE["running"]:
+        threading.Thread(target=run_pipeline, daemon=True).start()
+        started = True
+    elif parsed.get("fetch") and not added:
+        reply += "（没有新标签，先不加抓取）"
+
+    history = assistant_history()
+    history.append({"q": message, "reply": reply, "category": category,
+                    "added": added, "fetch": started, "via": via})
+    assistant_save(history)
+    return {"ok": True, "reply": reply, "category": category, "added": added,
+            "fetch": started, "via": via, "topics": load_topics()}
+
+
+def status() -> dict:
+    last = {}
+    try:
+        last = json.loads((DATA / "last_run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    return {"running": STATE["running"], "started": STATE["started"],
+            "error": STATE["error"], "took": STATE["took"],
+            "llm": STATE.get("llm", ""), "last_run": last}
+
+
+def ensure_llm() -> str:
+    """确保本地翻译服务在跑；没跑就按 config.local_model 拉起来。返回一句状态。"""
+    import urllib.request
+    import urllib.error
+
+    def alive() -> bool:
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:8081/v1/models", timeout=2) as r:
+                return r.status == 200
+        except (urllib.error.URLError, OSError):
+            return False
+
+    if alive():
+        return "翻译服务已在运行"
+    try:
+        cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        lm = cfg.get("local_model", {})
+        if not lm.get("auto_start", True):
+            return "本地自动拉起已关闭（走云端）"
+        exe, model = lm.get("exe"), lm.get("model")
+        if not exe or not model or not Path(exe).exists() or not Path(model).exists():
+            return "未配置本地模型（跳过翻译）"
+        flags = 0
+        if sys.platform == "win32":
+            flags = 0x08000000  # CREATE_NO_WINDOW，别弹黑框
+        args = [exe, "-m", model, "-c", str(lm.get("ctx", 4096)),
+                "-ngl", str(lm.get("ngl", 99)), "--host", "127.0.0.1",
+                "--port", str(lm.get("port", 8099)), "--jinja", "-np", "1"]
+        if lm.get("kv_type"):
+            args += ["-ctk", str(lm["kv_type"]), "-ctv", str(lm["kv_type"])]
+        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=flags)
+        for _ in range(60):
+            time.sleep(1.5)
+            if alive():
+                return "已拉起本地翻译服务"
+        return "翻译服务启动超时（本轮不翻译）"
+    except Exception as exc:  # noqa: BLE001
+        return f"翻译服务启动失败：{type(exc).__name__}"
+
+
+def run_pipeline(category: str = "") -> None:
+    if STATE["running"]:
+        return
+    STATE.update(running=True, started=time.time(), error="", took=0.0)
+    try:
+        STATE["llm"] = ensure_llm()
+        cmd = [sys.executable, str(ROOT / "intel.py")]
+        if category:
+            cmd += ["--category", category]
+        proc = subprocess.run(cmd, cwd=ROOT,
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=900)
+        if proc.returncode != 0:
+            STATE["error"] = (proc.stderr or proc.stdout or "抓取失败")[-600:]
+    except Exception as exc:  # noqa: BLE001
+        STATE["error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        STATE["took"] = round(time.time() - STATE["started"], 1)
+        STATE["running"] = False
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt: str, *args) -> None:  # 安静点
+        pass
+
+    def send_json(self, obj, code: int = 200) -> None:
+        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path in ("/", "/index.html"):
+            raw = (WEB / "index.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if parsed.path == "/api/digest":
+            day = urllib.parse.parse_qs(parsed.query).get("date", [""])[0]
+            self.send_json(digest(day or None))
+            return
+        if parsed.path == "/api/settings":
+            self.send_json(public_settings())
+            return
+        if parsed.path in ("/icon.svg", "/icon-256.png", "/favicon.ico"):
+            name = {"favicon.ico": "icon.ico"}.get(parsed.path, parsed.path.lstrip("/"))
+            path = WEB / name
+            if not path.exists():
+                self.send_error(404)
+                return
+            raw = path.read_bytes()
+            ctype = {"png": "image/png", "svg": "image/svg+xml", "ico": "image/x-icon"}[
+                name.rsplit(".", 1)[-1]]
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "max-age=86400")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if parsed.path == "/api/status":
+            self.send_json(status())
+            return
+        if parsed.path == "/api/ask":
+            cid = urllib.parse.parse_qs(parsed.query).get("cid", [""])[0]
+            self.send_json({"history": ask_history(cid) if cid else []})
+            return
+        if parsed.path == "/api/sources":
+            self.send_json({"sources": load_config_sources()})
+            return
+        if parsed.path == "/api/topics":
+            self.send_json(load_topics())
+            return
+        if parsed.path == "/api/assistant":
+            self.send_json({"history": assistant_history()})
+            return
+        if parsed.path == "/api/stars":
+            self.send_json({"cids": star_cids(), "clusters": starred_clusters()})
+            return
+        if parsed.path == "/api/deepen":
+            cid = urllib.parse.parse_qs(parsed.query).get("cid", [""])[0]
+            if not cid:
+                self.send_json({"status": "error", "error": "缺 cid"}, 400)
+            else:
+                self.send_json(deepen_get(cid))
+            return
+        self.send_error(404)
+
+    def do_POST(self) -> None:
+        if self.path == "/api/deepen":
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b"{}"
+            try:
+                cid = json.loads(body.decode("utf-8") or "{}").get("cid", "")
+            except ValueError:
+                cid = ""
+            if not cid:
+                self.send_json({"ok": False, "error": "缺 cid"}, 400)
+                return
+            deepen_start(cid)
+            self.send_json({"ok": True, "running": True})
+            return
+        if self.path == "/api/ask/clear":
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b"{}"
+            cid = str(json.loads(body.decode("utf-8") or "{}").get("cid", ""))
+            if cid:
+                try:
+                    (ASK_DIR / f"{cid}.json").unlink()
+                except OSError:
+                    pass
+            self.send_json({"ok": True})
+            return
+        if self.path == "/api/sources":
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b"{}"
+            try:
+                srcs = json.loads(body.decode("utf-8") or "{}").get("sources")
+            except ValueError:
+                srcs = None
+            if isinstance(srcs, list):
+                clean = []
+                for src in srcs:
+                    if not isinstance(src, dict) or not src.get("url"):
+                        continue
+                    clean.append({
+                        "name": str(src.get("name") or src["url"])[:60],
+                        "kind": src.get("kind") or "rss",
+                        "url": str(src["url"]).strip(),
+                        "tier": int(src.get("tier") or 2),
+                        "lang": src.get("lang") or "en",
+                        "category": src.get("category") or "科技",
+                    })
+                (ROOT / "sources.json").write_text(
+                    json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+            self.send_json({"ok": True, "sources": load_config_sources()})
+            return
+        if self.path == "/api/topics":
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b"{}"
+            try:
+                data = json.loads(body.decode("utf-8") or "{}")
+            except ValueError:
+                data = {}
+            if isinstance(data.get("categories"), list):
+                save_topics({"categories": data["categories"]})
+            self.send_json({"ok": True, "topics": load_topics()})
+            return
+        if self.path == "/api/assistant":
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b"{}"
+            try:
+                msg = str(json.loads(body.decode("utf-8") or "{}").get("message", "")).strip()
+            except ValueError:
+                msg = ""
+            if not msg:
+                self.send_json({"ok": False, "error": "说点什么"}, 400)
+                return
+            self.send_json(assistant_chat(msg))
+            return
+        if self.path == "/api/star":
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b"{}"
+            payload = json.loads(body.decode("utf-8") or "{}")
+            cid = str(payload.get("cid", ""))
+            if not cid:
+                self.send_json({"ok": False, "error": "缺 cid"}, 400)
+                return
+            on = star_toggle(cid, str(payload.get("day", "")))
+            self.send_json({"ok": True, "starred": on, "cids": star_cids()})
+            return
+        if self.path == "/api/ask":
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b"{}"
+            try:
+                payload = json.loads(body.decode("utf-8") or "{}")
+            except ValueError:
+                payload = {}
+            cid = str(payload.get("cid", ""))
+            question = str(payload.get("question", "")).strip()
+            if not cid or not question:
+                self.send_json({"ok": False, "error": "缺 cid 或问题"}, 400)
+                return
+            self.send_json(ask_article(cid, question))
+            return
+
+        if self.path == "/api/settings/models":
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b"{}"
+            try:
+                payload = json.loads(body.decode("utf-8") or "{}")
+            except ValueError:
+                payload = {}
+            self.send_json(detect_models(str(payload.get("api_key") or ""),
+                                         str(payload.get("base_url") or "")))
+            return
+        if self.path in ("/api/settings", "/api/settings/test"):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b"{}"
+            try:
+                payload = json.loads(body.decode("utf-8") or "{}")
+            except ValueError:
+                payload = {}
+            if self.path == "/api/settings":
+                merge_settings(payload)
+                self.send_json({"ok": True, "settings": public_settings()})
+            else:
+                self.send_json(test_settings(str(payload.get("target", ""))))
+            return
+        if self.path == "/api/model/stop":
+            try:
+                r = subprocess.run(["taskkill", "/IM", "llama-server.exe", "/F"],
+                                   capture_output=True, text=True, timeout=20)
+                out = (r.stdout or r.stderr or "").strip()
+            except Exception as exc:  # noqa: BLE001
+                out = f"{type(exc).__name__}: {exc}"
+            self.send_json({"ok": True, "output": out[-300:]})
+            return
+        if self.path == "/api/refresh":
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b"{}"
+            try:
+                category = str(json.loads(body.decode("utf-8") or "{}").get("category", ""))
+            except ValueError:
+                category = ""
+            if not STATE["running"]:
+                threading.Thread(target=run_pipeline, args=(category,), daemon=True).start()
+            self.send_json({"ok": True, "running": True, "category": category})
+            return
+        self.send_error(404)
+
+
+def open_window(url: str) -> None:
+    """优先用 Edge 的应用窗口（看起来像桌面软件），没有就用默认浏览器。"""
+    candidates = [
+        Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+    ]
+    for exe in candidates:
+        if exe.exists():
+            subprocess.Popen([str(exe), f"--app={url}", "--window-size=1460,1000"])
+            return
+    webbrowser.open(url)
+
+
+def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    url = f"http://127.0.0.1:{PORT}/"
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    except OSError:
+        # 已经有一个实例在跑：只开窗口，不再起第二个服务
+        open_window(url)
+        return 0
+    print(f"情报台 GUI：{url}")
+    threading.Thread(target=lambda: (time.sleep(0.6), open_window(url)), daemon=True).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
