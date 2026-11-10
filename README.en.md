@@ -1,8 +1,8 @@
-# Jianwei · Personal Intelligence Desk
+# Fathom · Personal Briefing
 
 > A local-first personal briefing tool for AI / tech news. Chinese-first UI; this is a short English overview.
 
-Jianwei (见微, "seeing the subtle") pulls RSS, Hacker News, arXiv, GitHub Trending and DeepSeek search,
+Fathom (formerly 见微, "seeing the subtle") pulls RSS, Hacker News, arXiv, GitHub Trending and DeepSeek search,
 deduplicates and clusters stories, scores freshness/credibility with a local or cloud LLM, translates
 English items into Chinese (keeping the original), and renders a warm-paper daily digest with a desktop GUI.
 

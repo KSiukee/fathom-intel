@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""情报台 · 本地图形界面（仅标准库）。
+"""Fathom · 本地图形界面（仅标准库）。
 
 启动：双击 启动情报台.vbs（无控制台），或 python gui.py
   - 内置一个本地 HTTP 服务（默认 127.0.0.1:5360）
@@ -825,7 +825,7 @@ def main() -> int:
         # 已经有一个实例在跑：只开窗口，不再起第二个服务
         open_window(url)
         return 0
-    print(f"情报台 GUI：{url}")
+    print(f"Fathom GUI：{url}")
     threading.Thread(target=lambda: (time.sleep(0.6), open_window(url)), daemon=True).start()
     try:
         server.serve_forever()

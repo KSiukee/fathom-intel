@@ -1,6 +1,6 @@
-# 见微 · 个人情报台
+# Fathom · 个人情报简报
 
-> 目录名仍叫「情报台」，正式名 **见微**（见微知著）。当前版本 **0.1.3**，更新见 [CHANGELOG.md](CHANGELOG.md)。
+> 软件名 **Fathom**（曾用名「见微」）；目录仍是 `情报台`。当前版本 **0.1.4**，更新见 [CHANGELOG.md](CHANGELOG.md)。
 >
 > [English](README.en.md) · [贡献指南](CONTRIBUTING.md)
 
