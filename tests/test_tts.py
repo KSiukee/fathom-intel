@@ -14,6 +14,9 @@ ROOT = Path(__file__).resolve().parent.parent   # tests/ 的上一层 = 项目�
 sys.path.insert(0, str(ROOT))
 import tts  # noqa: E402
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 FAIL = []
 
 

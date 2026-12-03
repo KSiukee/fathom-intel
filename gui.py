@@ -137,8 +137,19 @@ def digest(day: str | None) -> dict:
         last = json.loads((DATA / "last_run.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pass
+    cfg = load_config()
+    today = time.strftime("%Y-%m-%d")
+    # 冷却：抓取失败不会写 last_run，别让刷新页面反复触发自动抓取
+    try:
+        last_try = time.time() - (DATA / ".fetch_at").stat().st_mtime
+    except OSError:
+        last_try = 1e9
+    should_fetch = (bool((cfg.get("fetch") or {}).get("on_open", True))
+                    and (last.get("day") != today or not clusters)
+                    and last_try > 600)
     return {"day": day, "clusters": clusters, "last_run": last,
-            "dates": dates(), "stars": star_cids()}
+            "dates": dates(), "stars": star_cids(), "should_fetch": should_fetch,
+            "stale": day != today}
 
 
 CONFIG_PATH = ROOT / "config.json"
@@ -662,6 +673,11 @@ def run_pipeline(category: str = "") -> None:
     STATE.update(running=True, started=time.time(), error="", took=0.0,
                  stage="", done=0, total=0)
     try:
+        DATA.mkdir(parents=True, exist_ok=True)
+        (DATA / ".fetch_at").write_text(str(int(time.time())), encoding="utf-8")
+    except OSError:
+        pass
+    try:
         try:
             ONBOARD_PATH.parent.mkdir(parents=True, exist_ok=True)
             ONBOARD_PATH.write_text('{"done": true}', encoding="utf-8")
@@ -670,7 +686,12 @@ def run_pipeline(category: str = "") -> None:
         if not load_config_sources():
             STATE["error"] = "没有信源：先在设置里加 RSS，或恢复 sources.json"
             return
-        STATE["llm"] = ensure_llm()
+        # 端点指云端时**不要**去拉本地模型：白等几分钟、白占十几 GB 显存
+        _tr_base = (load_config().get("translate") or {}).get("base_url", "")
+        if ("127.0.0.1" in _tr_base) or ("localhost" in _tr_base):
+            STATE["llm"] = ensure_llm()
+        else:
+            STATE["llm"] = "云端端点，跳过本地模型"
         if getattr(sys, "frozen", False):
             # 打包版没有 python.exe 可调：直接进程内跑（也因此能拿到阶段进度）
             import argparse
@@ -678,8 +699,9 @@ def run_pipeline(category: str = "") -> None:
             intel.set_progress_hook(
                 lambda s, d, t: STATE.update(stage=s, done=d, total=t))
             try:
-                code = intel.run(argparse.Namespace(hours=0, no_translate=False,
-                                                    no_judge=False, category=category))
+                code = intel.run_locked(argparse.Namespace(hours=0, no_translate=False,
+                                                           no_judge=False,
+                                                           category=category))
             finally:
                 intel.set_progress_hook(None)
             if code != 0:
@@ -1002,6 +1024,13 @@ def open_window(url: str) -> None:
 
 
 def main() -> int:
+    import argparse
+    parser = argparse.ArgumentParser(prog="Fathom")
+    parser.add_argument("--fetch", action="store_true",
+                        help="只跑一轮抓取然后退出（给计划任务用：不起服务、不开窗口、不留常驻）")
+    parser.add_argument("--category", default="")
+    cli = parser.parse_args()
+
     ensure_defaults()
     init_db()
     if getattr(sys, "frozen", False):
@@ -1011,6 +1040,12 @@ def main() -> int:
         sys.stderr = log
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    if cli.fetch:
+        print(f"\n[fetch] {time.strftime('%Y-%m-%d %H:%M:%S')} 计划任务/命令行触发")
+        run_pipeline(cli.category)
+        err = STATE.get("error") or ""
+        print(f"[fetch] 结束，用时 {STATE.get('took')}s" + (f"；错误：{err}" if err else ""))
+        return 1 if err else 0
     url = f"http://127.0.0.1:{PORT}/"
     try:
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)

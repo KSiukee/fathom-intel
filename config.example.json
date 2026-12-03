@@ -77,5 +77,8 @@
     "moss_search": {
       "per_call": 0.012
     }
+  },
+  "fetch": {
+    "on_open": true
   }
 }

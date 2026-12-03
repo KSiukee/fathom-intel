@@ -19,6 +19,10 @@ ROOT = Path(__file__).resolve().parent.parent       # tests/ 的上一层 = 项�
 sys.path.insert(0, str(ROOT))
 import intel  # noqa: E402
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
 # 前几个用例会把这两个全局换成桩且不还原，最后一个用例要真身
 ORIG_ONLINE_ENDPOINT = intel.online_endpoint
 ORIG_POST_CHAT = intel._post_chat

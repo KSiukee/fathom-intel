@@ -1151,6 +1151,11 @@ load().then(() => {
   if (q.get("settings")) $("#openSettings").click();
   if (q.get("topics")) openTopics();
   if (q.get("assistant")) openAssistant();
+  // 今天还没有数据就自动补一次（每天最多一次；不想自动抓就在 config 里关 fetch.on_open）
+  if (state.data && state.data.should_fetch && !q.get("deepen")) {
+    toast("今天还没抓取，自动开始…", 2000);
+    refresh();
+  }
 });
 setInterval(poll, 5000);
 maybeOnboarding();

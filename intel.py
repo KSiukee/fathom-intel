@@ -26,6 +26,7 @@ import hashlib
 import html
 import json
 import math
+import os
 import re
 import sqlite3
 import sys
@@ -53,6 +54,58 @@ USAGE = {"calls": 0, "prompt": 0, "completion": 0, "total": 0, "cached": 0}
 def reset_usage() -> None:
     for k in USAGE:
         USAGE[k] = 0
+
+
+# ---------------------------------------------------------------- 抓取互斥锁
+# 计划任务和"打开即补抓"可能同时触发：同一时刻只允许一轮抓取，
+# 否则会重复花钱、还会并发写同一个 digest。锁是**文件锁**，进程退就失效。
+def fetch_lock_path() -> Path:
+    return DATA_DIR / ".fetch.lock"
+
+
+def acquire_fetch_lock(max_age: float = 1800.0) -> bool:
+    """抢锁。返回 False = 已有一轮在跑。陈旧锁（超过 max_age，多半是上次崩了）直接接管。"""
+    path = fetch_lock_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            try:
+                age = time.time() - path.stat().st_mtime
+            except OSError:
+                age = 0.0
+            if age < max_age:
+                return False
+            log(f"[lock] 接管陈旧锁（{int(age)} 秒前留下的）")
+            path.unlink(missing_ok=True)
+        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        try:
+            os.write(fd, str(os.getpid()).encode())
+        finally:
+            os.close(fd)
+        return True
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        log(f"[lock] 锁不可用，放行：{type(exc).__name__}: {exc}")
+        return True
+
+
+def release_fetch_lock() -> None:
+    try:
+        fetch_lock_path().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def run_locked(args: argparse.Namespace) -> int:
+    """带互斥的一轮抓取。计划任务、界面、CLI 都走这里。"""
+    if not acquire_fetch_lock():
+        log("[lock] 另一轮抓取正在进行，本次跳过")
+        return 0
+    try:
+        return run(args)
+    finally:
+        release_fetch_lock()
 
 
 # 进度上报：gui 注册回调，把"现在跑到哪一步"推到界面。
@@ -1402,7 +1455,7 @@ def main() -> int:
     args = parser.parse_args()
     if args.selftest:
         return selftest()
-    return run(args)
+    return run_locked(args)
 
 
 if __name__ == "__main__":
