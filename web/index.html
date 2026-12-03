@@ -21,6 +21,17 @@
   --danger:#f08a80; --ok:#8fd0a8; --shadow:rgb(0 0 0 / 35%);
 }
 *{box-sizing:border-box}
+/* 让原生控件（下拉箭头、滚动条、日期选择器）跟着主题走，否则深色下会白底黑字 */
+:root{color-scheme:light}
+:root[data-theme="dark"]{color-scheme:dark}
+/* 下拉统一成本站样式：各浏览器的原生 select 长得不一样，也不跟主题 */
+select{appearance:none;-webkit-appearance:none;font:inherit;font-size:13px;cursor:pointer;
+  color:var(--ink);background-color:var(--paper);border:1px solid var(--line);border-radius:4px;
+  padding:5px 24px 5px 9px;line-height:1.4;
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6'><path d='M0 0l5 6 5-6z' fill='%238d857a'/></svg>");
+  background-repeat:no-repeat;background-position:right 8px center}
+select:hover{background-color:var(--paper-dim)}
+select:focus{outline:none;border-color:var(--accent)}
 html{scrollbar-color:var(--line) transparent;scrollbar-width:thin}
 ::-webkit-scrollbar{width:10px;height:10px}
 ::-webkit-scrollbar-thumb{background:var(--line);border-radius:6px;border:2px solid var(--paper)}
