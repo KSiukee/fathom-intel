@@ -231,15 +231,19 @@ button,input{font:inherit;color:inherit}
 .modal-foot{display:flex;align-items:center;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
 .muted{color:var(--weak);font-size:12px}
 .toast{position:fixed;right:18px;bottom:18px;background:var(--paper);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:4px;padding:9px 14px;box-shadow:0 6px 18px var(--shadow);font-size:12.5px;display:none}
-.set-body{display:grid;grid-template-columns:116px minmax(0,1fr);gap:14px;min-height:340px}
+.set-body{display:grid;grid-template-columns:116px minmax(0,1fr);gap:14px;min-height:0}
 .set-nav{display:flex;flex-direction:column;gap:2px;padding-right:12px;border-right:1px solid var(--line)}
 .set-nav-i{padding:7px 10px;border:0;border-radius:6px;background:none;color:var(--ink-soft);
   font:inherit;font-size:13px;text-align:left;cursor:pointer}
 .set-nav-i:hover{background:var(--hover);color:var(--ink)}
 .set-nav-i.on{background:var(--accent-soft);color:var(--accent);font-weight:600}
 .set-pane{max-height:min(56vh,470px);overflow:auto;padding-right:6px;overscroll-behavior:contain}
-/* 弹窗宽度写死，不让某一栏的长路径/长 URL 把它撑开 */
-#settingsModal .modal-box{width:680px;max-width:94vw}
+/* 弹窗宽高都写死：宽不让长路径撑开，高不让不同分类把对话框顶得忽高忽低 */
+#settingsModal .modal-box{width:680px;max-width:94vw;height:min(560px,88vh);
+  display:flex;flex-direction:column}
+#settingsModal .modal-body{flex:1 1 auto;min-height:0;display:flex;overflow:hidden}
+#settingsModal .set-body{flex:1 1 auto;min-height:0}
+#settingsModal .set-pane{max-height:none;min-height:0;overflow:auto}
 #srcList{max-width:100%;overflow-x:auto}
 .set-sec{display:none}
 .set-sec.on{display:block}
