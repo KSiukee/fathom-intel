@@ -51,6 +51,26 @@ USAGE = {"calls": 0, "prompt": 0, "completion": 0, "total": 0, "cached": 0}
 def reset_usage() -> None:
     for k in USAGE:
         USAGE[k] = 0
+
+
+# 进度上报：gui 注册回调，把"现在跑到哪一步"推到界面。
+# 回调绝不能影响抓取，所以整段包在 try 里。
+_PROGRESS = None
+
+
+def set_progress_hook(fn) -> None:
+    global _PROGRESS
+    _PROGRESS = fn
+
+
+def _stage(name: str, done: int = 0, total: int = 0) -> None:
+    fn = _PROGRESS
+    if fn is None:
+        return
+    try:
+        fn(name, int(done), int(total))
+    except Exception:  # noqa: BLE001
+        pass
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) applewebkit/537.36 intel-desk/0.1"
 ATOM = "{http://www.w3.org/2005/Atom}"
 TIER_NAME = {1: "一手", 2: "可信媒体", 3: "社区线索"}
@@ -435,7 +455,8 @@ def keyword_hits(item: dict, keywords: list[str]) -> list[str]:
 
 # ---------------------------------------------------------------- 翻译
 
-def translate_texts(pairs: list[tuple[str, str]], tr: dict) -> dict[int, dict]:
+def translate_texts(pairs: list[tuple[str, str]], tr: dict,
+                    report: bool = True) -> dict[int, dict]:
     """pairs: [(title, summary)] → {index: {"t": ..., "s": ...}}。
 
     按回包里的 i 对位（不再靠返回顺序猜），缺口单条补漏，整批解不出时对半拆。
@@ -491,8 +512,12 @@ def translate_texts(pairs: list[tuple[str, str]], tr: dict) -> dict[int, dict]:
             run(start + mid, chunk[mid:])
 
     step = batch_size(tr.get("batch"), 4, len(pairs))
+    if report:
+        _stage("翻译", 0, len(pairs))
     for start in range(0, len(pairs), step):
         run(start, pairs[start:start + step])
+        if report:
+            _stage("翻译", min(start + step, len(pairs)), len(pairs))
     # 缺口单条补漏（最多补 24 条，避免偶发格式问题拖长整轮）
     missing = [i for i in range(len(pairs)) if i not in result][:24]
     for idx in missing:
@@ -858,8 +883,13 @@ def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]
             run(chunk[mid:])
 
     step = batch_size(jcfg.get("batch"), 6, len(todo))
+    done = 0
+    _stage("判读", 0, len(todo))
     for start in range(0, len(todo), step):
-        run(todo[start:start + step])
+        chunk = todo[start:start + step]
+        run(chunk)
+        done += len(chunk)
+        _stage("判读", done, len(todo))
     # 缺口单条补漏（最多补 24 条，避免偶发格式问题拖长整轮）
     for item in [it for it in todo if it["url"] not in cache][:24]:
         apply([item], one_batch([item]))
@@ -927,7 +957,7 @@ def maybe_translate(clusters: list[list[dict]], cfg: dict) -> tuple[dict[str, di
         missing = [i for i in range(len(pairs)) if i not in got]
         if missing:
             sub = [pairs[i] for i in missing]
-            got2 = translate_texts(sub, online)
+            got2 = translate_texts(sub, online, report=False)
             for k, idx in enumerate(missing):
                 if k in got2:
                     got[idx] = got2[k]
@@ -1170,7 +1200,7 @@ def run(args: argparse.Namespace) -> int:
         sources = [x for x in sources if x.get("category") in ("", "*", category)]
     cutoff = now_utc().timestamp() - cfg["hours"] * 3600
 
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, as_completed
 
     def fetch_one(src: dict) -> tuple[str, list[dict] | None, str]:
         fetcher = FETCHERS.get(src.get("kind", "rss"))
@@ -1184,8 +1214,13 @@ def run(args: argparse.Namespace) -> int:
 
     items: list[dict] = []
     health: list[tuple[str, str]] = []
+    _stage("抓取信源", 0, len(sources))
     with ThreadPoolExecutor(max_workers=6) as pool:
-        results = list(pool.map(fetch_one, sources))
+        futures = [pool.submit(fetch_one, src) for src in sources]
+        results = []
+        for i, fut in enumerate(as_completed(futures), 1):
+            results.append(fut.result())
+            _stage("抓取信源", i, len(sources))
     for name, got, err in results:
         if got is None:
             health.append((name, f"失败：{err}"))
@@ -1198,6 +1233,7 @@ def run(args: argparse.Namespace) -> int:
         log("没有抓到任何条目（网络或源不可用）")
         return 1
 
+    _stage("整理条目", 0, 1)
     # 跨天去重：默认开，跳过过去 7 天已出现过的 URL / 标题
     skipped_old = 0
     if cfg.get("dedupe", {}).get("cross_day", True):
@@ -1252,6 +1288,7 @@ def run(args: argparse.Namespace) -> int:
         if len(picked) >= cfg["max_items"]:
             break
     groups = picked
+    _stage("整理条目", 1, 1)
 
     kw_alerts = sorted({k for g in groups for i in g for k in keyword_hits(i, keywords)})
 
@@ -1269,6 +1306,7 @@ def run(args: argparse.Namespace) -> int:
     cfg["_translated"] = tr_map
 
     day = datetime.now().strftime("%Y-%m-%d")
+    _stage("渲染", 0, 1)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     html_path = OUT_DIR / f"{day}.html"
     md_path = OUT_DIR / f"{day}.md"
@@ -1276,6 +1314,7 @@ def run(args: argparse.Namespace) -> int:
     md_path.write_text(render_md(day, groups, cfg, tr_note, health, kw_alerts), encoding="utf-8")
     save_db([i for g in groups for i in g])
     save_digest(day, groups, tr_map, keywords)
+    _stage("渲染", 1, 1)
     # 本地端点本轮没起来时，把这件事写进 last_run，别只在日志里刷屏
     tr_base = (cfg.get("translate") or {}).get("base_url", "")
     if tr_base and local_down(tr_base):

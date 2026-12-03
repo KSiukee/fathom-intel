@@ -30,7 +30,8 @@ BUNDLE = Path(getattr(sys, "_MEIPASS", ROOT))
 DATA = ROOT / "data"
 WEB = BUNDLE / "web"
 PORT = 5360
-STATE = {"running": False, "started": 0.0, "error": "", "took": 0.0}
+STATE = {"running": False, "started": 0.0, "error": "", "took": 0.0,
+         "stage": "", "done": 0, "total": 0}
 DEEPEN: dict[str, dict] = {}
 
 
@@ -609,6 +610,8 @@ def status() -> dict:
         pass
     return {"running": STATE["running"], "started": STATE["started"],
             "error": STATE["error"], "took": STATE["took"],
+            "stage": STATE.get("stage", ""), "done": STATE.get("done", 0),
+            "total": STATE.get("total", 0),
             "llm": STATE.get("llm", ""), "last_run": last}
 
 
@@ -656,7 +659,8 @@ def ensure_llm() -> str:
 def run_pipeline(category: str = "") -> None:
     if STATE["running"]:
         return
-    STATE.update(running=True, started=time.time(), error="", took=0.0)
+    STATE.update(running=True, started=time.time(), error="", took=0.0,
+                 stage="", done=0, total=0)
     try:
         try:
             ONBOARD_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -668,11 +672,16 @@ def run_pipeline(category: str = "") -> None:
             return
         STATE["llm"] = ensure_llm()
         if getattr(sys, "frozen", False):
-            # 打包版没有 python.exe 可调：直接进程内跑
+            # 打包版没有 python.exe 可调：直接进程内跑（也因此能拿到阶段进度）
             import argparse
             import intel
-            code = intel.run(argparse.Namespace(hours=0, no_translate=False,
-                                                no_judge=False, category=category))
+            intel.set_progress_hook(
+                lambda s, d, t: STATE.update(stage=s, done=d, total=t))
+            try:
+                code = intel.run(argparse.Namespace(hours=0, no_translate=False,
+                                                    no_judge=False, category=category))
+            finally:
+                intel.set_progress_hook(None)
             if code != 0:
                 STATE["error"] = "抓取失败（详见 data/fathom.log）"
         else:

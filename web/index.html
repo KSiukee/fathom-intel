@@ -29,7 +29,12 @@ html{scrollbar-color:var(--line) transparent;scrollbar-width:thin}
 html,body{height:100%}
 body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.6 var(--font-ui);overflow:hidden}
 button,input{font:inherit;color:inherit}
-.top{display:flex;align-items:center;gap:14px;height:56px;padding:0 18px;border-bottom:1px solid var(--line);background:var(--paper)}
+.top{display:flex;align-items:center;gap:14px;height:56px;padding:0 18px;border-bottom:1px solid var(--line);background:var(--paper);position:relative}
+.prog{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;display:none}
+.prog.on{display:block}
+.prog i{display:block;height:100%;width:0;background:var(--accent);transition:width .25s linear}
+.prog.indet i{width:30%;animation:progslide 1.1s ease-in-out infinite alternate}
+@keyframes progslide{from{margin-left:0}to{margin-left:70%}}
 .brand{display:flex;align-items:center;gap:9px;font-weight:600;font-size:15px;letter-spacing:.04em}
 .seal{width:26px;height:26px;border-radius:4px;background:var(--accent);color:var(--paper);display:grid;place-items:center;font-family:var(--font-serif);font-weight:700}
 .brand-icon{width:26px;height:26px;border-radius:6px;display:block}
@@ -166,6 +171,7 @@ button,input{font:inherit;color:inherit}
     <button class="tab" data-view="stars">收藏</button>
   </nav>
   <div class="spacer"></div>
+  <div class="prog" id="prog"><i id="progBar"></i></div>
   <div class="meta" id="meta">—</div>
   <button class="btn" id="exportMd" title="导出收藏为 Markdown">导出 MD</button>
   <button class="btn" id="exportJson" title="导出收藏为 JSON">导出 JSON</button>
@@ -468,10 +474,12 @@ async function refresh() {
   const started = Date.now();
   const timer = setInterval(async () => {
     const st = await (await fetch("/api/status")).json();
+    renderProgress(st);
     if (!st.running) {
       clearInterval(timer);
       btn.disabled = false;
       btn.textContent = "抓取";
+      renderProgress(null);
       if (st.error) toast("抓取失败：" + st.error.slice(0, 160));
       else toast(`抓取完成，用时 ${st.took}s`, 2400);
       load(state.date);
@@ -479,9 +487,36 @@ async function refresh() {
       clearInterval(timer);
       btn.disabled = false;
       btn.textContent = "抓取";
+      renderProgress(null);
       toast("抓取超时");
     }
-  }, 1500);
+  }, 800);
+}
+
+// 顶栏进度：running 时把左上角那行文字换成阶段 + 底边画一条进度线
+let metaBefore = "";
+function renderProgress(st) {
+  const bar = $("#prog");
+  if (!st || !st.running) {
+    bar.classList.remove("on", "indet");
+    $("#progBar").style.width = "0";
+    if (metaBefore) { $("#meta").textContent = metaBefore; metaBefore = ""; }
+    return;
+  }
+  bar.classList.add("on");
+  if (!metaBefore) metaBefore = $("#meta").textContent;   // 记住原文字，结束后还原
+  const total = Number(st.total) || 0;
+  const done = Number(st.done) || 0;
+  const stage = st.stage || "准备中";
+  if (total > 0) {
+    bar.classList.remove("indet");
+    const pct = Math.min(100, Math.round((done * 100) / total));
+    $("#progBar").style.width = pct + "%";
+    $("#meta").textContent = `${stage} ${done}/${total} · ${pct}%`;
+  } else {
+    bar.classList.add("indet");
+    $("#meta").textContent = stage;
+  }
 }
 
 const drawer = $("#drawer"), drawerBody = $("#drawerBody"), drawerTitle = $("#drawerTitle");
@@ -981,6 +1016,7 @@ let lastStamp = "";
 async function poll() {
   try {
     const st = await (await fetch("/api/status")).json();
+    renderProgress(st);                       // 别处触发的抓取也能看到进度
     const stamp = (st.last_run && st.last_run.finished_at) || "";
     if (stamp && stamp !== lastStamp) {
       lastStamp = stamp;
