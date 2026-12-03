@@ -61,5 +61,21 @@
   "search": {
     "use_topics": true,
     "max_queries": 16
+  },
+  "prices": {
+    "deepseek": {
+      "in_per_m": 0.5,
+      "out_per_m": 2.0,
+      "cache_in_per_m": 0.1
+    },
+    "moss_tts": {
+      "per_10k_chars": 1.2
+    },
+    "moss_live": {
+      "per_minute": 0.15
+    },
+    "moss_search": {
+      "per_call": 0.012
+    }
   }
 }

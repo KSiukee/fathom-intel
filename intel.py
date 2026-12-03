@@ -38,6 +38,8 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
+import ledger          # 本地模块：账本（旁路，失败不影响抓取）
+
 ROOT = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
         else Path(__file__).resolve().parent)
 OUT_DIR = ROOT / "out"
@@ -479,7 +481,7 @@ def translate_texts(pairs: list[tuple[str, str]], tr: dict,
               "条数与输入一致、不许省略，不要数组、不要代码块、不要解释。"
         )
         text = _post_chat([{"role": "user", "content": prompt}], tr,
-                          temperature=0.2, timeout=timeout,
+                          temperature=0.2, timeout=timeout, kind="translate",
                           max_tokens=min(8000, max(1200, 300 + 240 * len(chunk))))
         if not text:
             log(f"[translate] 空回复（{len(chunk)} 条）")
@@ -542,7 +544,7 @@ def online_endpoint(cfg: dict, think: bool = True) -> dict | None:
 
 
 def llm_json(prompt: str, tr: dict, timeout: float = 300,
-             max_tokens: int = 2500) -> dict | None:
+             max_tokens: int = 2500, kind: str = "") -> dict | None:
     base = (tr.get("base_url") or "").rstrip("/")
     if not base:
         return None
@@ -564,6 +566,7 @@ def llm_json(prompt: str, tr: dict, timeout: float = 300,
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
+        _log_usage(data, base, tr.get("model") or "", kind)
         text = data["choices"][0]["message"]["content"]
         text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
         try:
@@ -580,7 +583,7 @@ def llm_json(prompt: str, tr: dict, timeout: float = 300,
 
 
 def llm_messages(messages: list[dict], tr: dict, max_tokens: int = 2600,
-                 timeout: float = 600) -> str:
+                 timeout: float = 600, kind: str = "") -> str:
     """多轮消息的纯文本回答（问这篇用）。"""
     base = (tr.get("base_url") or "").rstrip("/")
     if not base:
@@ -601,13 +604,15 @@ def llm_messages(messages: list[dict], tr: dict, max_tokens: int = 2600,
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
+        _log_usage(data, base, tr.get("model") or "", kind)
         return (data["choices"][0]["message"].get("content") or "").strip()
     except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError) as exc:
         log(f"[llm_messages] {type(exc).__name__}: {exc}")
         return ""
 
 
-def llm_text(prompt: str, tr: dict, max_tokens: int = 1600, timeout: float = 300) -> str:
+def llm_text(prompt: str, tr: dict, max_tokens: int = 1600, timeout: float = 300,
+             kind: str = "") -> str:
     """纯文本回答（不要求 JSON）；tr.no_think=False 时开思考。"""
     base = (tr.get("base_url") or "").rstrip("/")
     if not base:
@@ -629,6 +634,7 @@ def llm_text(prompt: str, tr: dict, max_tokens: int = 1600, timeout: float = 300
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
+        _log_usage(data, base, tr.get("model") or "", kind)
         return (data["choices"][0]["message"].get("content") or "").strip()
     except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError) as exc:
         log(f"[llm_text] {type(exc).__name__}: {exc}")
@@ -657,8 +663,31 @@ def is_deepseek(base_url: str, model: str | None = None) -> bool:
     return "deepseek" in host or str(model or "").startswith("deepseek")
 
 
+def _log_usage(data: dict, base: str, model: str, kind: str) -> None:
+    """把一次云端回包的 usage 记进账本。**本地端点不计账**（本来就不花钱）。
+
+    参考继忆 #233：没有 usage 就不记（记 0 也不编数字）；写账本失败不影响调用。
+    """
+    try:
+        if not is_deepseek(base, model):
+            return
+        u = data.get("usage")
+        if not isinstance(u, dict):
+            return
+        details = u.get("prompt_tokens_details") or {}
+        ledger.record(
+            "deepseek", kind or "llm", model,
+            prompt=int(u.get("prompt_tokens") or 0),
+            cached=int(u.get("prompt_cache_hit_tokens")
+                       or (details.get("cached_tokens") if isinstance(details, dict) else 0)
+                       or 0),
+            completion=int(u.get("completion_tokens") or 0))
+    except Exception as exc:  # noqa: BLE001
+        log(f"[ledger] {type(exc).__name__}: {exc}")
+
+
 def _post_chat(messages: list[dict], tr: dict, temperature: float = 0.2,
-               max_tokens: int = 2500, timeout: float = 300) -> str:
+               max_tokens: int = 2500, timeout: float = 300, kind: str = "") -> str:
     """发一次 chat/completions，返回正文。失败返回空串，由调用方决定怎么回退。
 
     故意不带 response_format=json_object：JSONL 多行不是合法 JSON 对象，开了会被拒或被包一层。
@@ -689,6 +718,7 @@ def _post_chat(messages: list[dict], tr: dict, temperature: float = 0.2,
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
         _DOWN.pop(base, None)          # 通了就清掉熔断标记
+        _log_usage(data, base, tr.get("model") or "", kind)
         u = data.get("usage")
         if isinstance(u, dict):
             USAGE["calls"] += 1
@@ -841,14 +871,16 @@ def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]
         )
         cap = min(8000, max(1200, 300 + 60 * len(chunk)))
         got = parse_rows(_post_chat([{"role": "user", "content": prompt}], tr,
-                                    temperature=0.1, timeout=300, max_tokens=cap))
+                                    temperature=0.1, timeout=300, max_tokens=cap,
+                                    kind="judge"))
         if not got:
             # 坑 #1：本地模型没起/没解出可用行 → 必须回退云端，不许静默空结果。
             # 判别是抽取任务，回退端点也要关思考（见 _post_chat 注释）。
             online = online_endpoint(cfg, think=False)
             if online:
                 got = parse_rows(_post_chat([{"role": "user", "content": prompt}], online,
-                                            temperature=0.1, timeout=300, max_tokens=cap))
+                                            temperature=0.1, timeout=300, max_tokens=cap,
+                                            kind="judge"))
                 if got:
                     cloud_batches += 1
         return got

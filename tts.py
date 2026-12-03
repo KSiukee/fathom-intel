@@ -162,7 +162,8 @@ def _meta(path: Path) -> dict:
         return {}
 
 
-def speak(cfg: dict, name: str, text: str, force: bool = False) -> dict:
+def speak(cfg: dict, name: str, text: str, force: bool = False,
+          kind: str = "tts") -> dict:
     """把 text 合成到 <name>.mp3，命中缓存直接返回。永不抛异常。"""
     text = (text or "").strip()
     if not text:
@@ -221,6 +222,12 @@ def speak(cfg: dict, name: str, text: str, force: bool = False) -> dict:
         "text_head": text[:80],
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     _log(f"[tts] 合成 {mp3.name}：{len(text)} 字 → {len(raw)} 字节")
+    try:                                  # 记账是旁路，失败不影响播报
+        import ledger
+        ledger.record("moss_tts", kind, model, chars=len(text), calls=1,
+                      note=mp3.stem)
+    except Exception as exc:  # noqa: BLE001
+        _log(f"[tts] 记账失败：{type(exc).__name__}: {exc}")
     return {"ok": True, "cached": False, "url": f"/api/audio/{mp3.name}?v={h}",
             "chars": len(text), "truncated": truncated, "size": len(raw), "error": ""}
 

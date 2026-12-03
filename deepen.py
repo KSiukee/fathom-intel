@@ -75,16 +75,16 @@ def build_brief(item: dict, sources: list[dict], cfg: dict) -> dict:
         "\"angles\":[\"不同说法/争议\"],\"impact\":\"为什么重要\",\"unknowns\":[\"还不确定的\"],"
         "\"citations\":[1,2]}"
     )
-    parsed = intel.llm_json(prompt, tr, timeout=600, max_tokens=3500)
+    parsed = intel.llm_json(prompt, tr, timeout=600, max_tokens=3500, kind="deepen")
     via = "local"
     if not parsed:
         # 思考模式偶尔把 JSON 撑坏：退回关思考再试一次，宁可快也别空手
         tr_fast = dict(tr, no_think=True)
-        parsed = intel.llm_json(prompt, tr_fast, timeout=300, max_tokens=2500)
+        parsed = intel.llm_json(prompt, tr_fast, timeout=300, max_tokens=2500, kind="deepen")
     if not parsed:
         online = intel.online_endpoint(cfg)
         if online:
-            parsed = intel.llm_json(prompt, online, timeout=600, max_tokens=3500)
+            parsed = intel.llm_json(prompt, online, timeout=600, max_tokens=3500, kind="deepen")
             if parsed:
                 via = "online"
     if not parsed:

@@ -117,6 +117,13 @@ button,input{font:inherit;color:inherit}
 .ttsbar.on{display:flex}
 .ttsbar audio{height:32px;max-width:320px;flex:0 0 auto}
 .ttsbar .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
+.lgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:6px 0 12px}
+.lgrid .stat{padding:8px 10px;border:1px solid var(--line);border-radius:6px}
+.ltable{width:100%;border-collapse:collapse;font-size:12.5px}
+.ltable th,.ltable td{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+.ltable th{color:var(--weak);font-weight:normal}
+.ltable td:last-child,.ltable th:last-child{text-align:right}
+.ltable td:nth-child(3){overflow:hidden;text-overflow:ellipsis;max-width:180px}
 .drawer{position:fixed;top:56px;right:0;bottom:0;width:min(480px,92vw);background:var(--paper);border-left:1px solid var(--line);box-shadow:-8px 0 30px var(--shadow);transform:translateX(102%);transition:transform .22s ease;display:flex;flex-direction:column;z-index:20}
 .drawer.on{transform:none}
 .drawer-head{display:flex;align-items:center;gap:9px;padding:12px 16px;border-bottom:1px solid var(--line)}
@@ -283,6 +290,19 @@ button,input{font:inherit;color:inherit}
     </div>
   </div>
 </div>
+<div class="modal" id="ledgerModal">
+  <div class="modal-box" style="max-width:760px">
+    <div class="modal-head"><b>账本</b>
+      <span class="seg" id="ledgerDays" style="margin-left:10px">
+        <button class="btn" data-d="1">今天</button>
+        <button class="btn" data-d="7">7 天</button>
+        <button class="btn on" data-d="30">30 天</button>
+      </span>
+      <span class="spacer"></span><button class="btn icon" id="closeLedger">✕</button>
+    </div>
+    <div id="ledgerBody"></div>
+  </div>
+</div>
 <div class="modal" id="onboardModal">
   <div class="modal-box onboard">
     <div class="ob-badge">首次使用</div>
@@ -402,7 +422,10 @@ function renderStats() {
     ["条目", `${list.length} 组`],
     ["已翻译", `${translated} / ${list.length}`],
     ["信源", `${sources.size} 个`],
+    ["花费", `<a href="#" id="openLedger">${ledgerToday === null ? "—" : "¥" + ledgerToday.toFixed(2)}</a>`],
   ].map(([k, v]) => `<div class="stat"><span>${k}</span><b>${v}</b></div>`).join("");
+  const ol = $("#openLedger");
+  if (ol) ol.onclick = (e) => { e.preventDefault(); openLedger(); };
   const kws = (lr.keywords || []).slice(0, 12);
   $("#kw").innerHTML = kws.map((k) => `<span>${k}</span>`).join("");
 }
@@ -481,6 +504,7 @@ async function refresh() {
       if (st.error) toast("抓取失败：" + st.error.slice(0, 160));
       else toast(`抓取完成，用时 ${st.took}s`, 2400);
       load(state.date);
+      refreshLedgerToday();
     } else if (Date.now() - started > 900000) {
       clearInterval(timer);
       btn.disabled = false;
@@ -663,6 +687,78 @@ async function loadVoices(pick) {
   if (!list.length) $("#setMsg").textContent = "音色列表是空的";
 }
 $("#loadVoices").onclick = () => loadVoices($("#mossVoice").value);
+
+// ---------------------------------------------------------------- 账本
+let ledgerToday = null;
+let ledgerDays = 30;
+
+async function refreshLedgerToday() {
+  try {
+    const r = await (await fetch("/api/ledger?days=1")).json();
+    ledgerToday = r.ok ? r.total.cost : null;
+  } catch (e) { ledgerToday = null; }
+  if (state.data) renderList();
+}
+
+async function openLedger(days) {
+  if (days) ledgerDays = days;
+  $("#ledgerModal").classList.add("on");
+  $("#ledgerBody").textContent = "读取中…";
+  document.querySelectorAll("#ledgerDays .btn")
+    .forEach((b) => b.classList.toggle("on", Number(b.dataset.d) === ledgerDays));
+  let r;
+  try { r = await (await fetch("/api/ledger?days=" + ledgerDays)).json(); }
+  catch (e) { $("#ledgerBody").textContent = "读取失败"; return; }
+  if (!r.ok) { $("#ledgerBody").textContent = "读取失败"; return; }
+  const t = r.total;
+  const cards = [
+    ["总花费", `¥${t.cost.toFixed(3)}`],
+    ["调用", `${t.calls} 次`],
+    ["输入 token", t.prompt.toLocaleString()],
+    ["输出 token", t.completion.toLocaleString()],
+  ].map(([k, v]) => `<div class="stat"><span>${k}</span><b>${v}</b></div>`).join("");
+  const kindRows = Object.entries(r.by_kind || {})
+    .sort((a, b) => b[1].cost - a[1].cost)
+    .map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.calls}</td><td>${v.tokens.toLocaleString()}</td>
+      <td>${v.chars.toLocaleString()}</td><td>${v.seconds ? v.seconds.toFixed(1) + "s" : "—"}</td>
+      <td>¥${v.cost.toFixed(4)}</td></tr>`).join("");
+  const rowRows = (r.rows || []).map((x) => {
+    const qty = x.chars ? `${x.chars} 字` : x.seconds ? `${x.seconds}s`
+      : `${(x.prompt || 0).toLocaleString()} / ${(x.completion || 0).toLocaleString()}`;
+    return `<tr><td>${esc((x.at || "").replace("T", " ").slice(5, 16))}</td>
+      <td>${esc(x.provider)}</td><td title="${esc(x.model || "")}">${esc(x.kind || "")}</td>
+      <td>${qty}</td><td>¥${(x.cost || 0).toFixed(4)}</td></tr>`;
+  }).join("");
+  const p = r.prices || {};
+  const pr = ["deepseek", "moss_tts", "moss_live"].map((k) => {
+    const s = p[k] || {};
+    const t2 = k === "deepseek"
+      ? `入 ¥${s.in_per_m}/M · 出 ¥${s.out_per_m}/M · 缓存入 ¥${s.cache_in_per_m}/M`
+      : k === "moss_tts" ? `¥${s.per_10k_chars}/万字符` : `¥${s.per_minute}/分钟`;
+    return `<div class="muted" style="font-size:12px">${k}：${t2}</div>`;
+  }).join("");
+  $("#ledgerBody").innerHTML = `
+    <div class="lgrid">${cards}</div>
+    <div class="muted" style="font-size:12px;margin-bottom:4px">
+      按 kind 汇总（近 ${r.days} 天，${r.count} 条记录）</div>
+    <table class="ltable"><thead><tr><th>kind</th><th>调用</th><th>token</th>
+      <th>字符</th><th>时长</th><th>花费</th></tr></thead><tbody>${kindRows || "<tr><td colspan=6>暂无</td></tr>"}</tbody></table>
+    <div class="muted" style="font-size:12px;margin:14px 0 4px">最近记录</div>
+    <table class="ltable"><thead><tr><th>时间</th><th>来源</th><th>kind</th>
+      <th>量</th><th>花费</th></tr></thead><tbody>${rowRows || "<tr><td colspan=5>暂无</td></tr>"}</tbody></table>
+    <div class="muted" style="font-size:11.5px;margin-top:12px;line-height:1.7">
+      ${pr}<br>单价在 <code>config.prices</code> 里改（**默认是占位值，请按你的账单核对**）。
+      金额是读取时现算的，所以改了单价，历史记录会一起算对；原始 token / 字符 / 秒才是账本记录的真数据。<br>
+      本地模型调用不计账（不花钱）。
+    </div>`;
+}
+$("#closeLedger").onclick = () => $("#ledgerModal").classList.remove("on");
+$("#ledgerModal").addEventListener("click", (e) => {
+  if (e.target === $("#ledgerModal")) $("#ledgerModal").classList.remove("on");
+});
+document.querySelectorAll("#ledgerDays .btn").forEach((b) => {
+  b.onclick = () => openLedger(Number(b.dataset.d));
+});
 
 const setModal = $("#settingsModal");
 
@@ -1058,6 +1154,7 @@ load().then(() => {
 });
 setInterval(poll, 5000);
 maybeOnboarding();
+refreshLedgerToday();
 </script>
 </body>
 </html>

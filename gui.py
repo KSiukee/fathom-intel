@@ -452,17 +452,17 @@ def ask_article(cid: str, question: str) -> dict:
 
     tr = dict(intel.llm_endpoint(cfg, "ask"))
     tr["no_think"] = False
-    answer = intel.llm_messages(messages, tr, max_tokens=6000, timeout=600)
+    answer = intel.llm_messages(messages, tr, max_tokens=6000, timeout=600, kind="ask")
     via = "local"
     if not answer:
         # 思考把 token 吃光时 content 会是空的：退回关思考再答一次
         tr_fast = dict(tr, no_think=True)
-        answer = intel.llm_messages(messages, tr_fast, max_tokens=2000, timeout=400)
+        answer = intel.llm_messages(messages, tr_fast, max_tokens=2000, timeout=400, kind="ask")
     if not answer:
         online = intel.online_endpoint(cfg)
         if online:
             online = dict(online, timeout=300)
-            answer = intel.llm_messages(messages, online, max_tokens=4000, timeout=300)
+            answer = intel.llm_messages(messages, online, max_tokens=4000, timeout=300, kind="ask")
             if answer:
                 via = "online"
     if not answer:
@@ -549,7 +549,7 @@ def assistant_chat(message: str) -> dict:
     )
     tr = dict(intel.llm_endpoint(cfg, "assistant"))
     tr["no_think"] = True
-    parsed = intel.llm_json(prompt, tr, max_tokens=700, timeout=120)
+    parsed = intel.llm_json(prompt, tr, max_tokens=700, timeout=120, kind="assistant")
     via = "local"
     if not parsed and cfg.get("online_llm", {}).get("fallback", True):
         # 本地模型没起/超时 → 退回 DeepSeek（默认 flash）
@@ -561,7 +561,7 @@ def assistant_chat(message: str) -> dict:
             online = {"base_url": base,
                       "model": cfg.get("deepseek", {}).get("model") or "deepseek-flash",
                       "api_key": key, "timeout": 90, "no_think": False}
-            parsed = intel.llm_json(prompt, online, max_tokens=700, timeout=90)
+            parsed = intel.llm_json(prompt, online, max_tokens=700, timeout=90, kind="assistant")
             via = "online" if parsed else "local"
     parsed = parsed or {}
     reply = str(parsed.get("reply") or "好的").strip()
@@ -793,6 +793,15 @@ class Handler(BaseHTTPRequestHandler):
             import tts as _tts
             self.send_json(_tts.voices(load_config()))
             return
+        if parsed.path == "/api/ledger":
+            import ledger
+            days = 30
+            try:
+                days = int((urllib.parse.parse_qs(parsed.query).get("days") or ["30"])[0])
+            except (TypeError, ValueError):
+                pass
+            self.send_json(ledger.summary(load_config(), days=max(1, min(365, days))))
+            return
         self.send_error(404)
 
     def do_POST(self) -> None:
@@ -961,7 +970,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not item:
                     self.send_json({"ok": False, "error": "找不到这条资讯"}, 404)
                     return
-                out = _tts.speak(cfg, cid, _tts.script_for_item(item), force=force)
+                out = _tts.speak(cfg, cid, _tts.script_for_item(item), force=force, kind="tts.item")
                 out["title"] = item.get("title_zh") or item.get("title") or ""
             else:
                 day = str(payload.get("day", ""))
@@ -972,7 +981,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 limit = int(payload.get("limit") or (cfg.get("moss") or {}).get("day_count") or 6)
                 script = _tts.script_for_day(clusters, data.get("day") or "", limit)
-                out = _tts.speak(cfg, "day-" + (data.get("day") or "today"), script, force=force)
+                out = _tts.speak(cfg, "day-" + (data.get("day") or "today"), script, force=force, kind="tts.day")
                 out["title"] = f"{data.get('day') or ''} 今日播报（{min(limit, len(clusters))} 条）"
             self.send_json(out)
             return

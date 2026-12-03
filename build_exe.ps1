@@ -12,6 +12,7 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed `
   --hidden-import intel `
   --hidden-import deepen `
   --hidden-import tts `
+  --hidden-import ledger `
   gui.py
 
 Copy-Item config.example.json dist\config.example.json -Force
