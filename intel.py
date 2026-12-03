@@ -1158,6 +1158,69 @@ def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]
     return kept, note
 
 
+TR_CACHE_DAYS = 30
+
+
+def tr_key(item: dict) -> str:
+    """翻译缓存的键：**URL + 原文指纹**。
+
+    只用 URL 不行——同一篇文章改过标题/摘要就会拿到过期译文；
+    只用正文又会让"同一条出现两次"各翻一遍。两个拼起来最省也最准。
+    """
+    h = hashlib.sha1((item.get("title", "") + "\x00"
+                      + (item.get("summary") or "")[:300]).encode("utf-8")).hexdigest()[:10]
+    return f"{item.get('url', '')}#{h}"
+
+
+def tr_cache_load() -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    try:
+        conn = sqlite3.connect(DATA_DIR / "intel.db")
+        try:
+            conn.execute("""CREATE TABLE IF NOT EXISTS tr_cache(
+                k TEXT PRIMARY KEY, t TEXT, s TEXT, seen TEXT)""")
+            for k, t, s in conn.execute("SELECT k,t,s FROM tr_cache"):
+                out[k] = {"t": t or "", "s": s or ""}
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        log(f"[tr] 读缓存失败（不影响本轮）：{type(exc).__name__}")
+    return out
+
+
+def tr_cache_save(rows: dict[str, dict]) -> None:
+    if not rows:
+        return
+    try:
+        conn = sqlite3.connect(DATA_DIR / "intel.db")
+        try:
+            conn.execute("""CREATE TABLE IF NOT EXISTS tr_cache(
+                k TEXT PRIMARY KEY, t TEXT, s TEXT, seen TEXT)""")
+            today = datetime.now().strftime("%Y-%m-%d")
+            conn.executemany(
+                "INSERT OR REPLACE INTO tr_cache(k,t,s,seen) VALUES(?,?,?,?)",
+                [(k, v.get("t", ""), v.get("s", ""), today) for k, v in rows.items()])
+            conn.commit()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        log(f"[tr] 写缓存失败（不影响本轮）：{type(exc).__name__}")
+
+
+def tr_cache_prune() -> None:
+    """删掉 N 天没再见过的译文，别让缓存无限长。"""
+    try:
+        conn = sqlite3.connect(DATA_DIR / "intel.db")
+        try:
+            cut = (datetime.now() - timedelta(days=TR_CACHE_DAYS)).strftime("%Y-%m-%d")
+            conn.execute("DELETE FROM tr_cache WHERE seen < ?", (cut,))
+            conn.commit()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
+
+
 def maybe_translate(clusters: list[list[dict]], cfg: dict) -> tuple[dict[str, dict], str]:
     tr = resolve_key(cfg.get("translate", {}), cfg)
     if not tr.get("enabled", True):
@@ -1172,24 +1235,39 @@ def maybe_translate(clusters: list[list[dict]], cfg: dict) -> tuple[dict[str, di
                 targets.append(item)
     if not targets:
         return {}, "没有需要翻译的英文条目"
-    pairs = [(i["title"], i["summary"][:300]) for i in targets]
-    got = translate_texts(pairs, tr)
-    online = online_endpoint(cfg, think=False)   # 补漏也关思考（抽取任务）
-    if online:
-        missing = [i for i in range(len(pairs)) if i not in got]
-        if missing:
-            sub = [pairs[i] for i in missing]
-            got2 = translate_texts(sub, online, report=False)
-            for k, idx in enumerate(missing):
-                if k in got2:
-                    got[idx] = got2[k]
-    if not got:
+
+    cache = tr_cache_load()
+    todo_idx = [i for i, it in enumerate(targets) if tr_key(it) not in cache]
+    mapping: dict[str, dict] = {t["url"]: cache[tr_key(t)] for t in targets if tr_key(t) in cache}
+    hit = len(targets) - len(todo_idx)
+    fresh: dict[str, dict] = {}
+
+    if todo_idx:
+        pairs = [(targets[i]["title"], targets[i]["summary"][:300]) for i in todo_idx]
+        got = translate_texts(pairs, tr)
+        online = online_endpoint(cfg, think=False)   # 补漏也关思考（抽取任务）
+        if online:
+            missing = [i for i in range(len(pairs)) if i not in got]
+            if missing:
+                sub = [pairs[i] for i in missing]
+                got2 = translate_texts(sub, online, report=False)
+                for k, idx in enumerate(missing):
+                    if k in got2:
+                        got[idx] = got2[k]
+        for k, idx in enumerate(todo_idx):
+            if k in got:
+                item = targets[idx]
+                mapping[item["url"]] = got[k]
+                fresh[tr_key(item)] = got[k]
+        tr_cache_save(fresh)
+        tr_cache_prune()
+
+    if not mapping:
         return {}, "翻译服务不可用（本地/云端都没成）"
-    mapping = {}
-    for idx, item in enumerate(targets):
-        if idx in got:
-            mapping[item["url"]] = got[idx]
-    return mapping, f"已翻译 {len(mapping)}/{len(targets)} 条英文"
+    note = f"已翻译 {len(mapping)}/{len(targets)} 条英文"
+    if hit:
+        note += f"（{hit} 条命中缓存，省 {hit} 次调用）"
+    return mapping, note
 
 
 # ---------------------------------------------------------------- 输出

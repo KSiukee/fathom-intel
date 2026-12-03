@@ -13,6 +13,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent   # tests/ 的上一层 = 项目根
 sys.path.insert(0, str(ROOT))
 import tts  # noqa: E402
+import ledger  # noqa: E402
+
+# 账本是旁路，但测试**不能**把假账写进真账本（曾经 90 行假 TTS 就是这么来的）
+_LEDGER_TMP = Path(tempfile.mkdtemp(prefix="fathom_tts_ledger_"))
+ledger.DATA = _LEDGER_TMP
+ledger.LEDGER = _LEDGER_TMP / "ledger.jsonl"
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")

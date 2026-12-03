@@ -331,3 +331,56 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+# ── 翻译缓存（#14 成本）：同一条不重翻，改过标题就重翻
+import tempfile as _tf
+from pathlib import Path as _P
+_tmp = _P(_tf.mkdtemp(prefix="fathom_tr_"))
+_old_dir = intel.DATA_DIR
+intel.DATA_DIR = _tmp
+try:
+    _it = {"url": "https://a.com/x", "title": "Hello", "summary": "World", "lang": "en"}
+    _k = intel.tr_key(_it)
+    ck("同内容同键", _k == intel.tr_key(dict(_it)))
+    ck("改了标题换键", _k != intel.tr_key(dict(_it, title="Hello!")))
+    intel.tr_cache_save({_k: {"t": "\u4f60\u597d", "s": "\u4e16\u754c"}})
+    ck("写进去读得回", intel.tr_cache_load().get(_k) == {"t": "\u4f60\u597d", "s": "\u4e16\u754c"})
+    intel.tr_cache_prune()
+    ck("今天写的不会被修剪掉", _k in intel.tr_cache_load())
+finally:
+    intel.DATA_DIR = _old_dir
+
+print()
+print(f"FAILED {len(FAIL)}: {FAIL}" if FAIL else "ALL PASS")
+raise SystemExit(1 if FAIL else 0)
+
+# ── #14：第二轮翻译应当**一次调用都不发**（命中缓存）
+_tmp2 = _P(_tf.mkdtemp(prefix="fathom_tr2_"))
+_old2 = intel.DATA_DIR
+intel.DATA_DIR = _tmp2
+try:
+    _calls = []
+    _orig_tt = intel.translate_texts
+    _orig_online = intel.online_endpoint
+    intel.translate_texts = lambda pairs, tr, **kw: (_calls.append(len(pairs)) or
+                                                     {i: {"t": "T", "s": "S"} for i in range(len(pairs))})
+    intel.online_endpoint = lambda cfg, **kw: None
+    try:
+        cls = [[{"url": "https://e.com/1", "title": "A", "summary": "aa", "lang": "en"},
+                {"url": "https://e.com/2", "title": "B", "summary": "bb", "lang": "en"}]]
+        m1, n1 = intel.maybe_translate(cls, {"translate": {"base_url": "http://x/v1", "enabled": True}})
+        m2, n2 = intel.maybe_translate(cls, {"translate": {"base_url": "http://x/v1", "enabled": True}})
+        ck("首轮翻了 2 条", m1 and len(m1) == 2, m1)
+        ck("首轮发了一次调用", _calls == [2], _calls)
+        ck("第二轮一次都没发", _calls == [2], _calls)
+        ck("第二轮结果仍完整", m2 and len(m2) == 2, m2)
+        ck("回执写明命中缓存", "缓存" in n2, n2)
+    finally:
+        intel.translate_texts = _orig_tt
+        intel.online_endpoint = _orig_online
+finally:
+    intel.DATA_DIR = _old2
+
+print()
+print(f"FAILED {len(FAIL)}: {FAIL}" if FAIL else "ALL PASS")
+raise SystemExit(1 if FAIL else 0)
