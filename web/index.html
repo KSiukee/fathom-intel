@@ -33,8 +33,6 @@ button,input{font:inherit;color:inherit}
 .prog{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;display:none}
 .prog.on{display:block}
 .prog i{display:block;height:100%;width:0;background:var(--accent);transition:width .25s linear}
-.prog.indet i{width:30%;animation:progslide 1.1s ease-in-out infinite alternate}
-@keyframes progslide{from{margin-left:0}to{margin-left:70%}}
 .brand{display:flex;align-items:center;gap:9px;font-weight:600;font-size:15px;letter-spacing:.04em}
 .seal{width:26px;height:26px;border-radius:4px;background:var(--accent);color:var(--paper);display:grid;place-items:center;font-family:var(--font-serif);font-weight:700}
 .brand-icon{width:26px;height:26px;border-radius:6px;display:block}
@@ -493,30 +491,42 @@ async function refresh() {
   }, 800);
 }
 
-// 顶栏进度：running 时把左上角那行文字换成阶段 + 底边画一条进度线
+// 一条贯穿全程的进度条：每个阶段占固定区间，百分比只前进不倒退。
+// 阶段码由后端给（fetch/prep/judge/translate/render），中文标签和权重在界面这边定。
+const STAGE_MAP = {
+  fetch:     { label: "抓取信源", lo: 3,  hi: 33 },
+  prep:      { label: "整理条目", lo: 33, hi: 38 },
+  judge:     { label: "判读",     lo: 38, hi: 70 },
+  translate: { label: "翻译",     lo: 70, hi: 95 },
+  render:    { label: "渲染",     lo: 95, hi: 100 },
+};
+const STAGE_BOOT = { label: "启动抓取", lo: 1, hi: 3 };
 let metaBefore = "";
+let lastPct = 0;
+let runStart = 0;
+
 function renderProgress(st) {
   const bar = $("#prog");
   if (!st || !st.running) {
-    bar.classList.remove("on", "indet");
+    bar.classList.remove("on");
     $("#progBar").style.width = "0";
+    lastPct = 0;
+    runStart = 0;
     if (metaBefore) { $("#meta").textContent = metaBefore; metaBefore = ""; }
     return;
   }
+  if (!metaBefore) { metaBefore = $("#meta").textContent; lastPct = 0; runStart = Date.now(); }
   bar.classList.add("on");
-  if (!metaBefore) metaBefore = $("#meta").textContent;   // 记住原文字，结束后还原
+  const s = STAGE_MAP[st.stage] || STAGE_BOOT;
   const total = Number(st.total) || 0;
   const done = Number(st.done) || 0;
-  const stage = st.stage || "准备中";
-  if (total > 0) {
-    bar.classList.remove("indet");
-    const pct = Math.min(100, Math.round((done * 100) / total));
-    $("#progBar").style.width = pct + "%";
-    $("#meta").textContent = `${stage} ${done}/${total} · ${pct}%`;
-  } else {
-    bar.classList.add("indet");
-    $("#meta").textContent = stage;
-  }
+  const frac = total > 0 ? Math.min(1, done / total) : 0;
+  const pct = Math.max(lastPct, Math.min(100, Math.round(s.lo + (s.hi - s.lo) * frac)));
+  lastPct = pct;
+  $("#progBar").style.width = pct + "%";
+  const secs = runStart ? Math.round((Date.now() - runStart) / 1000) : 0;
+  const head = total > 0 ? `${s.label} ${done}/${total}` : s.label;
+  $("#meta").textContent = `${head} · ${pct}%` + (secs >= 3 ? ` · ${secs}s` : "");
 }
 
 const drawer = $("#drawer"), drawerBody = $("#drawerBody"), drawerTitle = $("#drawerTitle");

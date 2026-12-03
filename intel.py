@@ -513,11 +513,11 @@ def translate_texts(pairs: list[tuple[str, str]], tr: dict,
 
     step = batch_size(tr.get("batch"), 4, len(pairs))
     if report:
-        _stage("翻译", 0, len(pairs))
+        _stage("translate", 0, len(pairs))
     for start in range(0, len(pairs), step):
         run(start, pairs[start:start + step])
         if report:
-            _stage("翻译", min(start + step, len(pairs)), len(pairs))
+            _stage("translate", min(start + step, len(pairs)), len(pairs))
     # 缺口单条补漏（最多补 24 条，避免偶发格式问题拖长整轮）
     missing = [i for i in range(len(pairs)) if i not in result][:24]
     for idx in missing:
@@ -884,12 +884,12 @@ def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]
 
     step = batch_size(jcfg.get("batch"), 6, len(todo))
     done = 0
-    _stage("判读", 0, len(todo))
+    _stage("judge", 0, len(todo))
     for start in range(0, len(todo), step):
         chunk = todo[start:start + step]
         run(chunk)
         done += len(chunk)
-        _stage("判读", done, len(todo))
+        _stage("judge", done, len(todo))
     # 缺口单条补漏（最多补 24 条，避免偶发格式问题拖长整轮）
     for item in [it for it in todo if it["url"] not in cache][:24]:
         apply([item], one_batch([item]))
@@ -1214,13 +1214,13 @@ def run(args: argparse.Namespace) -> int:
 
     items: list[dict] = []
     health: list[tuple[str, str]] = []
-    _stage("抓取信源", 0, len(sources))
+    _stage("fetch", 0, len(sources))
     with ThreadPoolExecutor(max_workers=6) as pool:
         futures = [pool.submit(fetch_one, src) for src in sources]
         results = []
         for i, fut in enumerate(as_completed(futures), 1):
             results.append(fut.result())
-            _stage("抓取信源", i, len(sources))
+            _stage("fetch", i, len(sources))
     for name, got, err in results:
         if got is None:
             health.append((name, f"失败：{err}"))
@@ -1233,7 +1233,7 @@ def run(args: argparse.Namespace) -> int:
         log("没有抓到任何条目（网络或源不可用）")
         return 1
 
-    _stage("整理条目", 0, 1)
+    _stage("prep", 0, 1)
     # 跨天去重：默认开，跳过过去 7 天已出现过的 URL / 标题
     skipped_old = 0
     if cfg.get("dedupe", {}).get("cross_day", True):
@@ -1288,7 +1288,7 @@ def run(args: argparse.Namespace) -> int:
         if len(picked) >= cfg["max_items"]:
             break
     groups = picked
-    _stage("整理条目", 1, 1)
+    _stage("prep", 1, 1)
 
     kw_alerts = sorted({k for g in groups for i in g for k in keyword_hits(i, keywords)})
 
@@ -1306,7 +1306,7 @@ def run(args: argparse.Namespace) -> int:
     cfg["_translated"] = tr_map
 
     day = datetime.now().strftime("%Y-%m-%d")
-    _stage("渲染", 0, 1)
+    _stage("render", 0, 1)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     html_path = OUT_DIR / f"{day}.html"
     md_path = OUT_DIR / f"{day}.md"
@@ -1314,7 +1314,7 @@ def run(args: argparse.Namespace) -> int:
     md_path.write_text(render_md(day, groups, cfg, tr_note, health, kw_alerts), encoding="utf-8")
     save_db([i for g in groups for i in g])
     save_digest(day, groups, tr_map, keywords)
-    _stage("渲染", 1, 1)
+    _stage("render", 1, 1)
     # 本地端点本轮没起来时，把这件事写进 last_run，别只在日志里刷屏
     tr_base = (cfg.get("translate") or {}).get("base_url", "")
     if tr_base and local_down(tr_base):
