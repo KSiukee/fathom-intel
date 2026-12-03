@@ -184,9 +184,14 @@ def _add_sources(args: dict, cfg: dict) -> dict:
         if r["url"] in have:
             skipped.append(r["name"] + "(已存在)")
             continue
+        # 助手加的源一律 **tier=3（社区线索）**：
+        # 打分里 tier1=12 / tier2=6 / tier3=2，严格模式还会丢掉 tier>2。
+        # 既然没人（包括你）能判断一个陌生 feed 有没有恶意，那就**别让它进要闻**——
+        # 最坏情况只是多了几条低权重噪音，而不是简报被污染。
         srcs.append({"name": r["name"][:60], "kind": "rss", "url": r["url"],
-                     "tier": 2, "lang": "en",
-                     "category": str(r.get("category") or "")[:20]})
+                     "tier": 3, "lang": "en",
+                     "category": str(r.get("category") or "")[:20],
+                     "added_by": "助手", "added_at": time.strftime("%Y-%m-%d")})
         added.append(f"{r['name']}({r['ms']}ms)")
     if added:
         try:

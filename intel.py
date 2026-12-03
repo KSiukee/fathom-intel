@@ -167,10 +167,19 @@ def log(msg: str) -> None:
     print(msg, file=sys.stderr)
 
 
-def http_get(url: str, timeout: float = 25.0) -> bytes:
+MAX_HTTP_BYTES = 8 * 1024 * 1024    # 单次抓取上限：feed 通常 <1MB，8MB 够用
+
+
+def http_get(url: str, timeout: float = 25.0,
+             max_bytes: int = MAX_HTTP_BYTES) -> bytes:
+    """抓一个 URL。**有体积上限**——没有的话，一个无限流的 feed 能把进程读爆，
+    而"加源前让人确认"根本挡不住这种（人也看不出来）。"""
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+        data = resp.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"响应超过 {max_bytes // 1024 // 1024}MB 上限，已放弃")
+    return data
 
 
 def http_post_json(url: str, body: dict, headers: dict | None = None,
