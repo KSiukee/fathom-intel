@@ -147,6 +147,10 @@ button,input{font:inherit;color:inherit}
 .kw span{font-size:11.5px;border:1px solid var(--line);border-radius:10px;padding:0 7px;color:var(--ink-soft)}
 .hint{color:var(--weak);font-size:11.5px;padding:0 8px;margin:4px 0}
 .mini{background:transparent;border:0;color:var(--accent);font-size:11px;cursor:pointer;padding:0 2px}
+/* 侧栏标题里的小按钮：得看得出是按钮，否则藏在标题里等于没有 */
+.side-h .mini{border:1px solid var(--line);border-radius:9px;padding:0 8px;font-size:10.5px;
+  line-height:1.7;letter-spacing:0;margin-left:6px;background:var(--paper-dim);vertical-align:1px}
+.side-h .mini:hover{border-color:var(--accent);background:var(--accent-soft)}
 .tagchip{display:inline-flex;align-items:center;gap:4px;font-size:12px;border:1px solid var(--line);border-radius:10px;padding:1px 7px;margin:3px 4px 3px 0;color:var(--ink-soft)}
 .tagchip button{background:transparent;border:0;color:var(--weak);cursor:pointer;font-size:12px;padding:0}
 .catrow{border-top:1px dashed var(--line);padding:8px 0}
@@ -472,6 +476,9 @@ async function load(date = "") {
     state.stars = new Set(data.stars || []);
     renderMeta();
     renderDates();
+    // 归档按钮带上天数，否则藏在标题里没人发现
+    const arcN = data.archived_count || 0;
+    $("#openArchive").textContent = arcN ? `归档 ${arcN}` : "归档";
     renderHealth();
     renderStats();
     renderList();

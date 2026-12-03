@@ -171,7 +171,7 @@ def digest(day: str | None) -> dict:
     return {"day": day, "clusters": clusters, "last_run": last,
             "dates": dates(), "stars": star_cids(), "should_fetch": should_fetch,
             "archived": day in arch, "archived_at": (arch.get(day) or {}).get("at", ""),
-            "stale": day != today}
+            "archived_count": len(arch), "stale": day != today}
 
 
 CONFIG_PATH = ROOT / "config.json"
