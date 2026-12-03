@@ -122,7 +122,11 @@ def query(sql: str, args: tuple = ()) -> list[tuple]:
 
 def dates() -> list[dict]:
     rows = query("SELECT day, COUNT(*), MAX(score) FROM digest GROUP BY day ORDER BY day DESC")
-    return [{"day": d, "count": c} for d, c, _ in rows]
+    out = []
+    for d, c, _ in rows:
+        out.append({"day": d, "count": c,
+                    "backfill": (DATA / "backfill" / f"{d}.json").exists()})
+    return out
 
 
 def digest(day: str | None) -> dict:
@@ -1029,6 +1033,10 @@ def main() -> int:
     parser.add_argument("--fetch", action="store_true",
                         help="只跑一轮抓取然后退出（给计划任务用：不起服务、不开窗口、不留常驻）")
     parser.add_argument("--category", default="")
+    parser.add_argument("--backfill", default="", metavar="YYYY-MM-DD",
+                        help="补抓某一天，跑完退出（不起服务、不开窗口）")
+    parser.add_argument("--all-days", action="store_true",
+                        help="补抓时和所有其它日期查重")
     cli = parser.parse_args()
 
     ensure_defaults()
@@ -1040,6 +1048,17 @@ def main() -> int:
         sys.stderr = log
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    if cli.backfill:
+        # 补抓一律进程内跑（一次性任务，不走子进程、不拉本地模型）
+        import argparse as _ap
+        import intel
+        print(f"\n[backfill] {time.strftime('%Y-%m-%d %H:%M:%S')} 补抓 {cli.backfill}")
+        code = intel.run_locked(_ap.Namespace(hours=0, no_translate=False, no_judge=False,
+                                              category=cli.category,
+                                              backfill=cli.backfill,
+                                              all_days=cli.all_days))
+        print(f"[backfill] 结束，退出码 {code}")
+        return code
     if cli.fetch:
         print(f"\n[fetch] {time.strftime('%Y-%m-%d %H:%M:%S')} 计划任务/命令行触发")
         run_pipeline(cli.category)

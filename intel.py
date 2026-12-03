@@ -50,6 +50,17 @@ DATA_DIR = ROOT / "data"
 # 每轮跑完读它就知道这一轮花了多少 token；跑前先 reset_usage()。
 USAGE = {"calls": 0, "prompt": 0, "completion": 0, "total": 0, "cached": 0}
 
+# 本轮跑的是"哪一天"。日常抓取留空；补抓填目标日。
+# as_of 是"世界现在几点"的替身——补抓时用它代替 now 算时效/排序，
+# 否则补 12-02 的条目会被当成"两天前的旧闻"过滤掉。
+RUN = {"kind": "", "day": "", "as_of": None}
+
+
+def day_bounds(day: str) -> tuple[float, float]:
+    """目标日在本机时区的 [00:00, 次日 00:00) 时间戳。"""
+    d = datetime.strptime(day, "%Y-%m-%d")
+    return d.timestamp(), (d + timedelta(days=1)).timestamp()
+
 
 def reset_usage() -> None:
     for k in USAGE:
@@ -331,12 +342,20 @@ def make_item(src: dict, title: str, url: str, summary: str, published: str,
     }
 
 
-def fetch_rss(src: dict) -> list[dict]:
+def fetch_rss(src: dict, cfg: dict | None = None) -> list[dict]:
     return parse_feed(http_get(src["url"]), src)
 
 
-def fetch_hn(src: dict) -> list[dict]:
-    raw = http_get("https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=30")
+def fetch_hn(src: dict, cfg: dict | None = None) -> list[dict]:
+    """日常 = 此刻的前台；补抓 = 目标日 00:00~24:00 的窗口（Algolia 支持按时间捞）。"""
+    target = (cfg or {}).get("_backfill_day") or ""
+    if target:
+        start, end = day_bounds(target)
+        raw = http_get("https://hn.algolia.com/api/v1/search_by_date"
+                       "?tags=story&hitsPerPage=50"
+                       f"&numericFilters=created_at_i>{int(start)},created_at_i<{int(end)}")
+    else:
+        raw = http_get("https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=30")
     data = json.loads(raw)
     out = []
     for hit in data.get("hits", []):
@@ -350,9 +369,22 @@ def fetch_hn(src: dict) -> list[dict]:
     return out
 
 
-def fetch_arxiv(src: dict) -> list[dict]:
-    q = "http://export.arxiv.org/api/query?search_query=cat:cs.AI+OR+cat:cs.CL+OR+cat:cs.LG" \
-        "&sortBy=submittedDate&sortOrder=descending&max_results=25"
+def fetch_arxiv(src: dict, cfg: dict | None = None) -> list[dict]:
+    """日常 = 最新 25 篇；补抓 = 目标日提交的那批（arXiv 支持 submittedDate 区间）。"""
+    target = (cfg or {}).get("_backfill_day") or ""
+    if target:
+        start, end = day_bounds(target)
+        fmt = lambda ts: datetime.fromtimestamp(ts, timezone.utc).strftime("%Y%m%d%H%M")  # noqa: E731
+        lo, hi = fmt(start), fmt(end)
+        # 括号不能省：arXiv 里 AND 比 OR 结合更紧，
+        # 写成 a OR b OR c AND 日期 会让日期只约束最后一个 cat
+        q = ("http://export.arxiv.org/api/query?search_query="
+             "%28cat:cs.AI+OR+cat:cs.CL+OR+cat:cs.LG%29+AND+submittedDate:%5B"
+             f"{lo}+TO+{hi}%5D"
+             "&sortBy=submittedDate&sortOrder=descending&max_results=50")
+    else:
+        q = "http://export.arxiv.org/api/query?search_query=cat:cs.AI+OR+cat:cs.CL+OR+cat:cs.LG" \
+            "&sortBy=submittedDate&sortOrder=descending&max_results=25"
     root = ET.fromstring(http_get(q))
     out = []
     for e in root.findall(ATOM + "entry"):
@@ -366,7 +398,7 @@ def fetch_arxiv(src: dict) -> list[dict]:
     return out
 
 
-def fetch_github(src: dict) -> list[dict]:
+def fetch_github(src: dict, cfg: dict | None = None) -> list[dict]:
     """GitHub Trending 页面解析（新 UI 的仓库链接属性在 href 之前，按 owner/repo 提取）。"""
     page = http_get("https://github.com/trending?since=daily").decode("utf-8", "replace")
     out = []
@@ -728,8 +760,9 @@ def _log_usage(data: dict, base: str, model: str, kind: str) -> None:
         if not isinstance(u, dict):
             return
         details = u.get("prompt_tokens_details") or {}
+        prefix = (RUN.get("kind") or "")
         ledger.record(
-            "deepseek", kind or "llm", model,
+            "deepseek", (prefix + "." if prefix else "") + (kind or "llm"), model,
             prompt=int(u.get("prompt_tokens") or 0),
             cached=int(u.get("prompt_cache_hit_tokens")
                        or (details.get("cached_tokens") if isinstance(details, dict) else 0)
@@ -902,7 +935,8 @@ def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]
 
     cloud_batches = 0
     todo = [g[0] for g in groups if g[0]["url"] not in cache]
-    today = datetime.now().strftime("%Y-%m-%d")
+    # 补抓时提示词里的"今天"必须是目标日，否则会按真实今天判旧闻
+    today = RUN.get("day") or datetime.now().strftime("%Y-%m-%d")
 
     def one_batch(chunk: list[dict]) -> list[dict]:
         nonlocal cloud_batches
@@ -1252,6 +1286,32 @@ def save_digest(day: str, groups: list[list[dict]], translated: dict[str, dict],
         conn.close()
 
 
+def write_backfill_note(day: str, groups: list[list[dict]], tr_note: str,
+                        health: list[tuple[str, str]], keywords: list[str],
+                        judge_note: str = "", skipped_old: int = 0,
+                        skipped_sources: list[str] | None = None) -> None:
+    """补抓**不碰 last_run.json**（否则"今天抓过没有"的判断就废了），
+    单独记一份 data/backfill/<day>.json，界面据此给那天打「补」标记。"""
+    try:
+        d = DATA_DIR / "backfill"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{day}.json").write_text(json.dumps({
+            "day": day,
+            "at": datetime.now().isoformat(timespec="seconds"),
+            "items": sum(len(g) for g in groups),
+            "clusters": len(groups),
+            "judge": judge_note,
+            "translate": tr_note,
+            "dedupe_skipped": skipped_old,
+            "skipped_sources": skipped_sources or [],
+            "health": [{"name": n, "state": s} for n, s in health],
+            "partial": True,
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        log(f"[backfill] 已记 {day} 的补抓标记（{len(groups)} 组）")
+    except OSError as exc:
+        log(f"[backfill] 写标记失败：{type(exc).__name__}: {exc}")
+
+
 def write_last_run(day: str, groups: list[list[dict]], tr_note: str,
                    health: list[tuple[str, str]], keywords: list[str],
                    judge_note: str = "", skipped_old: int = 0,
@@ -1280,10 +1340,38 @@ def run(args: argparse.Namespace) -> int:
     category = cfg["_category"]
     cfg["max_items"] = cfg.get("max_items", 60)
     keywords = flat_tags(category) or cfg.get("keywords", [])
+
+    # 补抓：目标日 = 那一整天；as_of = 那天 23:59（用它代替 now 算时效/排序）
+    target = (getattr(args, "backfill", "") or "").strip()
+    all_days = bool(getattr(args, "all_days", False))
+    if target:
+        try:
+            start_ts, end_ts = day_bounds(target)
+        except ValueError:
+            log(f"[backfill] 日期格式不对：{target}（要 YYYY-MM-DD）")
+            return 2
+        cutoff, upper = start_ts, end_ts
+        day = target
+        as_of = end_ts - 60
+        RUN.update(kind="backfill", day=day, as_of=as_of)
+        cfg["_backfill_day"] = day
+        log(f"[backfill] 目标日 {day}："
+            f"{datetime.fromtimestamp(start_ts):%Y-%m-%d %H:%M} 起 24 小时")
+    else:
+        cutoff = now_utc().timestamp() - cfg["hours"] * 3600
+        upper = float("inf")
+        day = datetime.now().strftime("%Y-%m-%d")
+        as_of = now_utc().timestamp()
+        RUN.update(kind="", day="", as_of=None)
+
     sources = load_json(ROOT / "sources.json", [])
     if category:
         sources = [x for x in sources if x.get("category") in ("", "*", category)]
-    cutoff = now_utc().timestamp() - cfg["hours"] * 3600
+    skipped_sources: list[str] = []
+    if target:
+        # GitHub Trending 只有今天；搜索没有可靠日期（且你会把无日期结果丢掉）
+        skipped_sources = [x["name"] for x in sources if x.get("kind") in ("search", "github")]
+        sources = [x for x in sources if x.get("kind") not in ("search", "github")]
 
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -1292,8 +1380,8 @@ def run(args: argparse.Namespace) -> int:
         if not fetcher:
             return src["name"], None, "未知类型"
         try:
-            got = fetcher(src, cfg) if src.get("kind") == "search" else fetcher(src)
-            return src["name"], [i for i in got if i["ts"] >= cutoff], ""
+            got = fetcher(src, cfg)
+            return src["name"], [i for i in got if cutoff <= i["ts"] < upper], ""
         except Exception as exc:  # noqa: BLE001
             return src["name"], None, f"{type(exc).__name__}"
 
@@ -1313,6 +1401,8 @@ def run(args: argparse.Namespace) -> int:
         else:
             items.extend(got)
             health.append((name, f"{len(got)} 条"))
+    for name in skipped_sources:
+        health.append((name, "补抓跳过（无历史）"))
 
     if not items:
         log("没有抓到任何条目（网络或源不可用）")
@@ -1322,13 +1412,19 @@ def run(args: argparse.Namespace) -> int:
     # 跨天去重：默认开，跳过过去 7 天已出现过的 URL / 标题
     skipped_old = 0
     if cfg.get("dedupe", {}).get("cross_day", True):
-        today = datetime.now().strftime("%Y-%m-%d")
-        since = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d")
+        if target:
+            # 语义 A（默认）：只和"更早的日期"比，保住「每天 = 当天新增」的含义。
+            # --all-days：和所有其它日期比（归档整体不重复，但补出来的那天会更薄）。
+            sql = ("SELECT payload FROM digest WHERE day != ?" if all_days
+                   else "SELECT payload FROM digest WHERE day < ?")
+            sql_args: tuple = (day,)
+        else:
+            sql = "SELECT payload FROM digest WHERE day < ? AND day >= ?"
+            sql_args = (day, (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d"))
         old_urls, old_titles = set(), set()
         try:
             conn = sqlite3.connect(DATA_DIR / "intel.db")
-            for (payload,) in conn.execute(
-                    "SELECT payload FROM digest WHERE day < ? AND day >= ?", (today, since)):
+            for (payload,) in conn.execute(sql, sql_args):
                 d = json.loads(payload)
                 old_urls.add(d.get("links", [{}])[0].get("url", "") if d.get("links") else "")
                 for l in d.get("links", []):
@@ -1356,7 +1452,7 @@ def run(args: argparse.Namespace) -> int:
             unique.append(item)
 
     groups = cluster(unique)
-    now = now_utc().timestamp()
+    now = as_of          # 补抓时"现在"= 目标日 23:59，否则等于真实当前时间
     scored = []
     for group in groups:
         best = max(score_item(i, len(group), keywords, now) for i in group)
@@ -1390,7 +1486,6 @@ def run(args: argparse.Namespace) -> int:
         tr_map, tr_note = maybe_translate(groups, cfg)
     cfg["_translated"] = tr_map
 
-    day = datetime.now().strftime("%Y-%m-%d")
     _stage("render", 0, 1)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     html_path = OUT_DIR / f"{day}.html"
@@ -1407,8 +1502,12 @@ def run(args: argparse.Namespace) -> int:
         tr_note += flag
         judge_note += flag
 
-    write_last_run(day, groups, tr_note, health, keywords, judge_note,
-                   skipped_old=skipped_old, category=category)
+    if target:
+        write_backfill_note(day, groups, tr_note, health, keywords, judge_note,
+                            skipped_old=skipped_old, skipped_sources=skipped_sources)
+    else:
+        write_last_run(day, groups, tr_note, health, keywords, judge_note,
+                       skipped_old=skipped_old, category=category)
 
     print(f"已生成：{html_path}")
     print(f"已生成：{md_path}")
@@ -1452,6 +1551,10 @@ def main() -> int:
     parser.add_argument("--no-judge", action="store_true")
     parser.add_argument("--category", default="")
     parser.add_argument("--selftest", action="store_true")
+    parser.add_argument("--backfill", default="", metavar="YYYY-MM-DD",
+                        help="补抓某一天（只补出那天的一整天；RSS/GitHub/搜索没有历史，会缺）")
+    parser.add_argument("--all-days", action="store_true",
+                        help="补抓时和所有其它日期查重（默认只和更早的比）")
     args = parser.parse_args()
     if args.selftest:
         return selftest()

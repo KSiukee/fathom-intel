@@ -63,6 +63,8 @@ button,input{font:inherit;color:inherit}
 .day.on{background:var(--accent-soft);color:var(--accent)}
 .day b{font-weight:600;font-variant-numeric:tabular-nums}
 .day small{color:var(--weak);font-size:11px}
+.bf{display:inline-block;font-style:normal;font-size:10px;line-height:1;padding:1px 3px;border-radius:3px;
+    background:var(--accent-soft);color:var(--accent);margin-left:3px;vertical-align:1px}
 .health{display:flex;justify-content:space-between;gap:8px;padding:3px 8px;font-size:12px;color:var(--ink-soft)}
 .health i{width:6px;height:6px;border-radius:50%;background:var(--ok);display:inline-block;margin-right:6px}
 .health.bad i{background:var(--danger)}
@@ -412,7 +414,7 @@ function renderDates() {
     const el = document.createElement("div");
     el.className = "day" + (d.day === state.date ? " on" : "");
     el.dataset.day = d.day;
-    el.innerHTML = `<b>${d.day}</b><small>${d.count} 组</small>`;
+    el.innerHTML = `<b>${d.day}</b><small>${d.count} 组${d.backfill ? ' <i class="bf" title="补抓 · 部分信源没有历史，可能不全">补</i>' : ""}</small>`;
     box.appendChild(el);
   });
   if (!(state.data.dates || []).length) box.innerHTML = `<div class="hint">暂无归档</div>`;

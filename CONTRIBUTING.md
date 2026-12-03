@@ -22,6 +22,7 @@ python intel.py --selftest                    # 聚类/打分/渲染/解析/行�
 python tests/test_batch.py                    # 判/译批处理回归（离线）
 python tests/test_tts.py                      # 语音播报：稿件/缓存/截断/防穿越（离线）
 python tests/test_ledger.py                   # 账本：价格换算/窗口/坏行/写失败（离线）
+python tests/test_backfill.py                 # 补抓：日边界/区间URL/标记文件（离线）
 python intel.py --no-judge --no-translate     # 能不依赖模型跑通抓取/渲染
 ```
 
