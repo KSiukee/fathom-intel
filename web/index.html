@@ -30,7 +30,8 @@ html,body{height:100%}
 body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.6 var(--font-ui);overflow:hidden}
 button,input{font:inherit;color:inherit}
 .top{display:flex;align-items:center;gap:14px;height:56px;padding:0 18px;border-bottom:1px solid var(--line);background:var(--paper);position:relative}
-.prog{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;display:none}
+.stat b a{color:inherit;text-decoration:none;border-bottom:1px dotted var(--weak)}
+.stat b a:hover{border-bottom-color:var(--accent);color:var(--accent)}
 .prog.on{display:block}
 .prog i{display:block;height:100%;width:0;background:var(--accent);transition:width .25s linear}
 .brand{display:flex;align-items:center;gap:9px;font-weight:600;font-size:15px;letter-spacing:.04em}
@@ -178,14 +179,16 @@ button,input{font:inherit;color:inherit}
   <div class="spacer"></div>
   <div class="prog" id="prog"><i id="progBar"></i></div>
   <div class="meta" id="meta">—</div>
-  <button class="btn" id="exportMd" title="导出收藏为 Markdown">导出 MD</button>
-  <button class="btn" id="exportJson" title="导出收藏为 JSON">导出 JSON</button>
+  <select id="exportSel" title="导出收藏">
+    <option value="">导出…</option>
+    <option value="md">导出 Markdown</option>
+    <option value="json">导出 JSON</option>
+  </select>
   <button class="btn" id="todayAudio" title="把今天前几条合成语音播报">听今天</button>
   <button class="btn" id="openAssistant">助手</button>
   <button class="btn" id="openSettings">设置</button>
   <select id="fetchCat" title="抓取范围"><option value="">全部类</option></select>
   <button class="btn primary" id="refresh">抓取</button>
-  <button class="btn icon" id="theme" title="切换深浅色">◐</button>
 </header>
 <div class="layout">
   <aside class="side">
@@ -272,6 +275,15 @@ button,input{font:inherit;color:inherit}
         <label>每天念几条 <input id="mossCount" type="number" min="1" max="15" value="6"></label>
         <label>音色列表 <button class="btn" id="loadVoices" style="padding:2px 8px">刷新</button></label>
       </div>
+
+      <h4>外观</h4>
+      <label>主题
+        <select id="themeMode">
+          <option value="system">跟随系统</option>
+          <option value="light">浅色</option>
+          <option value="dark">深色</option>
+        </select>
+      </label>
 
       <h4>信源 <span class="muted">（RSS 可分配大类）</span></h4>
       <div id="srcList"></div>
@@ -367,16 +379,23 @@ function fmtTime(iso) {
 }
 
 async function load(date = "") {
-  const r = await fetch("/api/digest" + (date ? "?date=" + encodeURIComponent(date) : ""));
-  const data = await r.json();
-  state.data = data;
-  state.date = data.day || date;
-  state.stars = new Set(data.stars || []);
-  renderMeta();
-  renderDates();
-  renderHealth();
-  renderStats();
-  renderList();
+  try {
+    const r = await fetch("/api/digest" + (date ? "?date=" + encodeURIComponent(date) : ""));
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const data = await r.json();
+    state.data = data;
+    state.date = data.day || date;
+    state.stars = new Set(data.stars || []);
+    renderMeta();
+    renderDates();
+    renderHealth();
+    renderStats();
+    renderList();
+  } catch (e) {
+    // 以前这里静默失败 → 看着像"点了没反应"；现在把原因说出来
+    console.error("[load]", e);
+    toast("载入失败：" + ((e && e.message) || e), 4000);
+  }
 }
 
 function renderMeta() {
@@ -392,12 +411,20 @@ function renderDates() {
   (state.data.dates || []).forEach((d) => {
     const el = document.createElement("div");
     el.className = "day" + (d.day === state.date ? " on" : "");
+    el.dataset.day = d.day;
     el.innerHTML = `<b>${d.day}</b><small>${d.count} 组</small>`;
-    el.onclick = () => load(d.day);
     box.appendChild(el);
   });
   if (!(state.data.dates || []).length) box.innerHTML = `<div class="hint">暂无归档</div>`;
 }
+
+// 事件委托：列表重渲染也不会丢处理器（以前是给每个元素挂 onclick）
+document.addEventListener("click", (e) => {
+  const day = e.target.closest("#dates .day");
+  if (!day || !day.dataset.day) return;
+  if (day.dataset.day === state.date) return;   // 点当前这天不重复请求
+  load(day.dataset.day);
+});
 
 function renderHealth() {
   const box = $("#health");
@@ -990,8 +1017,11 @@ async function exportStars(fmt) {
   download(`情报台收藏-${day}.md`, lines.join("\n"), "text/markdown");
 }
 
-$("#exportMd").onclick = () => exportStars("md");
-$("#exportJson").onclick = () => exportStars("json");
+$("#exportSel").onchange = (e) => {
+  const fmt = e.target.value;
+  e.target.value = "";                 // 选完复位，下次还能选同一项
+  if (fmt) exportStars(fmt);
+};
 
 let topicsData = { categories: [] };
 
@@ -1100,13 +1130,43 @@ $("#sort").onchange = (e) => {
   localStorage.setItem("intel-sort", state.sort);
   renderList();
 };
-$("#theme").onclick = () => {
+// ---------------------------------------------------------------- 外观（主题）
+const THEME_KEY = "intel-theme";
+const mqDark = window.matchMedia("(prefers-color-scheme: dark)");
+
+function themeMode() {
+  const v = localStorage.getItem(THEME_KEY);
+  return (v === "light" || v === "dark") ? v : "system";
+}
+function applyTheme(mode) {
   const root = document.documentElement;
-  const next = root.dataset.theme === "dark" ? "light" : "dark";
-  root.dataset.theme = next;
-  localStorage.setItem("intel-theme", next);
+  if (mode === "light" || mode === "dark") root.dataset.theme = mode;
+  else root.dataset.theme = mqDark.matches ? "dark" : "light";
+  const sel = $("#themeMode");
+  if (sel) sel.value = mode;
+}
+applyTheme(themeMode());
+// 跟随系统时，系统切了就跟着切（旧浏览器用 addListener 兜底）
+if (mqDark.addEventListener) {
+  mqDark.addEventListener("change", () => { if (themeMode() === "system") applyTheme("system"); });
+} else if (mqDark.addListener) {
+  mqDark.addListener(() => { if (themeMode() === "system") applyTheme("system"); });
+}
+$("#themeMode").onchange = (e) => {
+  const mode = e.target.value;
+  if (mode === "system") localStorage.removeItem(THEME_KEY);
+  else localStorage.setItem(THEME_KEY, mode);
+  applyTheme(mode);
 };
-if (localStorage.getItem("intel-theme") === "dark") document.documentElement.dataset.theme = "dark";
+
+// 界面出错别再"静默没反应"：直接弹出来
+window.addEventListener("error", (e) => {
+  toast("界面出错：" + (e.message || "未知错误"), 4000);
+});
+window.addEventListener("unhandledrejection", (e) => {
+  const r = e.reason;
+  toast("请求失败：" + ((r && r.message) || r || "未知"), 4000);
+});
 let CATS = [];
 
 async function loadCategories() {
