@@ -101,5 +101,69 @@
     "tier": 2,
     "lang": "zh",
     "category": "科技"
+  },
+  {
+    "name": "PetaPixel",
+    "kind": "rss",
+    "url": "https://petapixel.com/feed/",
+    "tier": 2,
+    "lang": "en",
+    "category": "摄影"
+  },
+  {
+    "name": "Fstoppers",
+    "kind": "rss",
+    "url": "https://fstoppers.com/feed",
+    "tier": 2,
+    "lang": "en",
+    "category": "摄影"
+  },
+  {
+    "name": "CameraLabs",
+    "kind": "rss",
+    "url": "https://www.cameralabs.com/feed/",
+    "tier": 2,
+    "lang": "en",
+    "category": "摄影"
+  },
+  {
+    "name": "Newsshooter",
+    "kind": "rss",
+    "url": "https://www.newsshooter.com/feed/",
+    "tier": 2,
+    "lang": "en",
+    "category": "摄影"
+  },
+  {
+    "name": "CineD",
+    "kind": "rss",
+    "url": "https://www.cined.com/feed/",
+    "tier": 2,
+    "lang": "en",
+    "category": "摄影"
+  },
+  {
+    "name": "Lensrentals",
+    "kind": "rss",
+    "url": "https://www.lensrentals.com/blog/feed/",
+    "tier": 2,
+    "lang": "en",
+    "category": "摄影"
+  },
+  {
+    "name": "Canon Rumors",
+    "kind": "rss",
+    "url": "https://www.canonrumors.com/feed/",
+    "tier": 3,
+    "lang": "en",
+    "category": "摄影"
+  },
+  {
+    "name": "Sony Alpha Rumors",
+    "kind": "rss",
+    "url": "https://sonyalpha.blog/feed/",
+    "tier": 3,
+    "lang": "en",
+    "category": "摄影"
   }
 ]

@@ -267,15 +267,19 @@ def public_settings() -> dict:
     try:
         import intel as _intel
         cfg["_key_source"] = _intel.key_source(cfg)
+        _intel.set_proxy((cfg.get("network") or {}).get("proxy") or "")
+        cfg["_proxy"] = _intel.proxy_status()
     except Exception:  # noqa: BLE001
         cfg["_key_source"] = ""
+        cfg["_proxy"] = {}
     cfg["_local_alive"] = local_alive()
     return cfg
 
 
 def merge_settings(body: dict) -> dict:
     cfg = load_config()
-    for section in ("deepseek", "local_model", "judge", "online_llm", "dedupe", "moss", "archive"):
+    for section in ("deepseek", "local_model", "judge", "online_llm", "dedupe", "moss",
+                    "archive", "network"):
         incoming = body.get(section)
         if not isinstance(incoming, dict):
             continue
@@ -1330,6 +1334,11 @@ def main() -> int:
 
     ensure_defaults()
     init_db()
+    try:
+        import intel as _i0
+        _i0.set_proxy((load_config().get("network") or {}).get("proxy") or "")
+    except Exception:  # noqa: BLE001
+        pass
     if getattr(sys, "frozen", False):
         DATA.mkdir(parents=True, exist_ok=True)
         log = open(DATA / "fathom.log", "a", encoding="utf-8", buffering=1)

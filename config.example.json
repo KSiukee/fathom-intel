@@ -61,7 +61,7 @@
   },
   "search": {
     "use_topics": true,
-    "max_queries": 16
+    "max_queries": 6
   },
   "prices": {
     "deepseek": {
@@ -85,5 +85,8 @@
   "archive": {
     "mode": "off",
     "days": 90
+  },
+  "network": {
+    "proxy": ""
   }
 }

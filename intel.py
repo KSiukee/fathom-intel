@@ -29,6 +29,7 @@ import math
 import os
 import re
 import sqlite3
+import ssl
 import sys
 import time
 import urllib.error
@@ -208,14 +209,64 @@ def log(msg: str) -> None:
 
 MAX_HTTP_BYTES = 8 * 1024 * 1024    # 单次抓取上限：feed 通常 <1MB，8MB 够用
 
+# 代理策略："" = 跟随系统（Windows 读注册表 / 认 HTTPS_PROXY 环境变量，urllib 默认就这样）
+#           "direct" = 强制直连；"http://host:port" = 显式指定
+PROXY = {"mode": ""}
+
+
+def set_proxy(mode: str) -> None:
+    PROXY["mode"] = (mode or "").strip()
+
+
+def proxy_status() -> dict:
+    """现在实际用的是什么代理——界面要能看见，不然"某些源一直失败"查不出来。"""
+    mode = PROXY["mode"]
+    if mode == "direct":
+        return {"mode": "direct", "in_use": "", "note": "强制直连"}
+    if mode:
+        return {"mode": "manual", "in_use": mode, "note": "配置里指定的"}
+    env = urllib.request.getproxies()
+    used = env.get("https") or env.get("http") or ""
+    return {"mode": "system" if used else "none", "in_use": used,
+            "note": "跟随系统/环境变量" if used else "没有代理"}
+
+
+def _open(req, timeout: float):
+    """按当前代理策略开连接。默认策略下 urllib 自己会读系统代理。"""
+    mode = PROXY["mode"]
+    if mode == "direct":
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    elif mode:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": mode, "https": mode}))
+    else:
+        opener = urllib.request.build_opener()      # 默认：系统/环境变量
+    return opener.open(req, timeout=timeout)
+
 
 def http_get(url: str, timeout: float = 25.0,
              max_bytes: int = MAX_HTTP_BYTES) -> bytes:
     """抓一个 URL。**有体积上限**——没有的话，一个无限流的 feed 能把进程读爆，
     而"加源前让人确认"根本挡不住这种（人也看不出来）。"""
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = resp.read(max_bytes + 1)
+    try:
+        with _open(req, timeout) as resp:
+            data = resp.read(max_bytes + 1)
+    except (urllib.error.URLError, ssl.SSLError) as exc:
+        # 代理会把某些站的 TLS 弄断（UNEXPECTED_EOF 这类）。同一条路失败了就**换直连再试一次**，
+        # 反之亦然——不然用户只会看到"某些源一直失败"，根本不知道是代理的锅。
+        alt = "direct" if PROXY["mode"] != "direct" else ""
+        if not alt:
+            raise
+        log(f"[net] {url[:60]} 走当前代理失败（{type(exc).__name__}），换直连再试一次")
+        prev = PROXY["mode"]
+        try:
+            PROXY["mode"] = "direct"
+            req2 = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
+            with _open(req2, timeout) as resp:
+                data = resp.read(max_bytes + 1)
+        finally:
+            PROXY["mode"] = prev
     if len(data) > max_bytes:
         raise ValueError(f"响应超过 {max_bytes // 1024 // 1024}MB 上限，已放弃")
     return data
@@ -227,7 +278,7 @@ def http_post_json(url: str, body: dict, headers: dict | None = None,
     hdrs = {"Content-Type": "application/json", "User-Agent": UA}
     hdrs.update(headers or {})
     req = urllib.request.Request(url, data=data, headers=hdrs)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _open(req, timeout) as resp:
         return json.loads(resp.read().decode("utf-8", "replace"))
 
 
@@ -532,8 +583,12 @@ def fetch_search(src: dict, cfg: dict) -> list[dict]:
         raise RuntimeError("没有 DeepSeek key（env / config.search.api_key / ~/.jiyi/settings.json 都没有）")
     url = base + "/v1/tools/search"
     keywords = src.get("keywords") or cfg.get("search", {}).get("keywords") or []
-    if cfg.get("search", {}).get("use_topics"):
-        tags = flat_tags(cfg.get("_category", ""))
+    # use_topics 只在"跑某一大类"时才用该类标签。
+    # 日常全类抓取走 search.keywords（精选词），否则会拿全部 24 个标签截到 16 个去搜，
+    # 一轮就是 ¥0.19 —— 比判读+翻译贵 10 倍，而账本原来根本记不到它。
+    cat = cfg.get("_category", "")
+    if cat and cfg.get("search", {}).get("use_topics"):
+        tags = flat_tags(cat)
         if tags:
             keywords = tags[: int(cfg.get("search", {}).get("max_queries", 8))]
     count = int(src.get("count") or cfg.get("search", {}).get("count") or 8)
@@ -551,6 +606,11 @@ def fetch_search(src: dict, cfg: dict) -> list[dict]:
     out, seen = [], set()
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(search_one, keywords))
+    # 搜索是**按次计费**的（¥0.012/次），而且这里是唯一不经过 _post_chat 的云端调用，
+    # 所以必须单独记账——不然它是"最大的开销，也是唯一看不见的"。
+    ok_n = sum(1 for _kw, data in results if data)
+    if ok_n:
+        ledger.record("moss_search", "search", "deepseek-search", calls=ok_n)
     for kw, data in results:
         if not data:
             continue
@@ -1549,6 +1609,7 @@ def write_last_run(day: str, groups: list[list[dict]], tr_note: str,
 
 def run(args: argparse.Namespace) -> int:
     cfg = load_json(ROOT / "config.json", {})
+    set_proxy((cfg.get("network") or {}).get("proxy") or "")
     cfg["hours"] = args.hours or cfg.get("hours", 48)
     cfg["_category"] = getattr(args, "category", "") or ""
     category = cfg["_category"]
