@@ -123,6 +123,9 @@ button,input{font:inherit;color:inherit}
 .ttsbar .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
 .lgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:6px 0 12px}
 .lgrid .stat{padding:8px 10px;border:1px solid var(--line);border-radius:6px}
+/* 账本弹窗自己滚，别把滚动漏给背后的列表 */
+#ledgerModal .modal-box{display:flex;flex-direction:column;max-height:88vh}
+#ledgerBody{overflow:auto;padding:14px 18px;min-height:0;overscroll-behavior:contain}
 .ltable{width:100%;border-collapse:collapse;font-size:12.5px}
 .ltable th,.ltable td{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
 .ltable th{color:var(--weak);font-weight:normal}
@@ -732,6 +735,20 @@ async function refreshLedgerToday() {
   if (state.data) renderList();
 }
 
+// 账本里的用途翻译（后端给的是稳定码，中文在这边定）
+const KIND_LABEL = {
+  judge: "判读", translate: "翻译", deepen: "深挖", ask: "问这篇",
+  assistant: "助手", "tts.item": "语音·单条", "tts.day": "语音·播报",
+  live: "实时对话", llm: "模型调用",
+};
+function kindLabel(code) {
+  const s = String(code || "");
+  const bf = s.startsWith("backfill.");
+  const base = bf ? s.slice("backfill.".length) : s;
+  const label = KIND_LABEL[base] || base || "未知";
+  return bf ? "补抓·" + label : label;
+}
+
 async function openLedger(days) {
   if (days) ledgerDays = days;
   $("#ledgerModal").classList.add("on");
@@ -751,14 +768,14 @@ async function openLedger(days) {
   ].map(([k, v]) => `<div class="stat"><span>${k}</span><b>${v}</b></div>`).join("");
   const kindRows = Object.entries(r.by_kind || {})
     .sort((a, b) => b[1].cost - a[1].cost)
-    .map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.calls}</td><td>${v.tokens.toLocaleString()}</td>
+    .map(([k, v]) => `<tr><td>${esc(kindLabel(k))}</td><td>${v.calls}</td><td>${v.tokens.toLocaleString()}</td>
       <td>${v.chars.toLocaleString()}</td><td>${v.seconds ? v.seconds.toFixed(1) + "s" : "—"}</td>
       <td>¥${v.cost.toFixed(4)}</td></tr>`).join("");
   const rowRows = (r.rows || []).map((x) => {
     const qty = x.chars ? `${x.chars} 字` : x.seconds ? `${x.seconds}s`
       : `${(x.prompt || 0).toLocaleString()} / ${(x.completion || 0).toLocaleString()}`;
     return `<tr><td>${esc((x.at || "").replace("T", " ").slice(5, 16))}</td>
-      <td>${esc(x.provider)}</td><td title="${esc(x.model || "")}">${esc(x.kind || "")}</td>
+      <td>${esc(x.provider)}</td><td title="${esc(x.model || "")}">${esc(kindLabel(x.kind))}</td>
       <td>${qty}</td><td>¥${(x.cost || 0).toFixed(4)}</td></tr>`;
   }).join("");
   const p = r.prices || {};
@@ -773,10 +790,10 @@ async function openLedger(days) {
     <div class="lgrid">${cards}</div>
     <div class="muted" style="font-size:12px;margin-bottom:4px">
       按 kind 汇总（近 ${r.days} 天，${r.count} 条记录）</div>
-    <table class="ltable"><thead><tr><th>kind</th><th>调用</th><th>token</th>
+    <table class="ltable"><thead><tr><th>用途</th><th>调用</th><th>token</th>
       <th>字符</th><th>时长</th><th>花费</th></tr></thead><tbody>${kindRows || "<tr><td colspan=6>暂无</td></tr>"}</tbody></table>
     <div class="muted" style="font-size:12px;margin:14px 0 4px">最近记录</div>
-    <table class="ltable"><thead><tr><th>时间</th><th>来源</th><th>kind</th>
+    <table class="ltable"><thead><tr><th>时间</th><th>来源</th><th>用途</th>
       <th>量</th><th>花费</th></tr></thead><tbody>${rowRows || "<tr><td colspan=5>暂无</td></tr>"}</tbody></table>
     <div class="muted" style="font-size:11.5px;margin-top:12px;line-height:1.7">
       ${pr}<br>单价在 <code>config.prices</code> 里改（**默认是占位值，请按你的账单核对**）。
