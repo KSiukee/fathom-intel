@@ -1143,6 +1143,17 @@ a{color:var(--acc);text-decoration:none}
 """
 
 
+def safe_link(url: str) -> str:
+    """只放行 http/https 链接。
+
+    `html.escape` 不挡 `javascript:`——一个恶意 RSS 只要给出
+    `javascript:...` 当 link，你在简报里点一下就会在本机 origin 里执行脚本。
+    点不在就返回空串（链接会渲染成不可点）。
+    """
+    u = str(url or "").strip()
+    return u if re.match(r"(?i)^https?://", u) else ""
+
+
 def esc(s: str) -> str:
     return html.escape(s or "")
 
@@ -1189,12 +1200,12 @@ def render_card(group: list[dict], translated: dict[str, dict], compact: bool = 
     orig = f"<div class='orig'>{esc(lead['title'])}</div>" if title_zh else ""
     summary = sum_zh or lead["summary"]
     sum_html = f"<div class='sum'>{esc(summary[:400])}</div>" if summary else ""
-    links = " · ".join(f"<a href='{esc(i['url'])}' target='_blank' rel='noopener'>{esc(i['source'])}</a>"
+    links = " · ".join(f"<a href='{esc(safe_link(i['url']))}' target='_blank' rel='noopener'>{esc(i['source'])}</a>"
                        for i in group[:3])
     extra = ""
     if len(group) > 1:
         extra = "<details><summary>其他来源</summary>" + "".join(
-            f"<div class='sum-orig'><a href='{esc(i['url'])}' target='_blank' rel='noopener'>{esc(i['source'])}</a> · {esc(i['title'])}</div>"
+            f"<div class='sum-orig'><a href='{esc(safe_link(i['url']))}' target='_blank' rel='noopener'>{esc(i['source'])}</a> · {esc(i['title'])}</div>"
             for i in group[1:5]) + "</details>"
     body = "" if compact else sum_html + extra
     return (f"<div class='card'>{head}{orig}<div>{tags}<span class='meta'>{when}</span></div>"

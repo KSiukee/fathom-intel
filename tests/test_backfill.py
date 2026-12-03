@@ -27,6 +27,12 @@ def ck(name, cond, detail=""):
         FAIL.append(name)
 
 
+print("[0] 链接白名单（javascript: 不挡会借用本机 origin 权限）")
+for bad in ("javascript:alert(1)", "data:text/html,<script>", "vbscript:x", ""):
+    ck(f"拦 {bad or '空串'}", intel.safe_link(bad) == "", intel.safe_link(bad))
+ck("放行 https", intel.safe_link("https://a.com/x") == "https://a.com/x")
+ck("放行 http + 去空白", intel.safe_link("  http://b.com ") == "http://b.com")
+
 print("[1] 日边界")
 s, e = intel.day_bounds("2026-12-02")
 ck("起点是那天 00:00", datetime.fromtimestamp(s).strftime("%Y-%m-%d %H:%M") == "2026-12-02 00:00",

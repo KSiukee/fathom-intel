@@ -654,10 +654,10 @@ function renderList() {
     const title = c.title_zh || c.title;
     const orig = c.title_zh ? `<div class="orig">${esc(c.title)}</div>` : "";
     const sum = c.summary_zh || c.summary || "";
-    const links = (c.links || []).map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.source)}</a>`).join("");
+    const links = (c.links || []).map((l) => `<a href="${esc(safeHref(l.url))}" target="_blank" rel="noopener">${esc(l.source)}</a>`).join("");
     const kw = (c.keywords || []).slice(0, 3).map((k) => `<span class="chip">${esc(k)}</span>`).join("");
     return `<article class="card">
-      ${c.image ? `<img class="thumb" src="${esc(c.image)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ""}
+      ${c.image ? `<img class="thumb" src="${esc(safeHref(c.image))}" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ""}
       <h3>${esc(title)}</h3>${orig}
       <div class="chips">
         <span class="chip src">${esc(c.source)}</span>
@@ -666,7 +666,7 @@ function renderList() {
         ${c.fresh ? `<span class="chip judge" title="${esc(c.why || "")}">时效 ${c.fresh}/5 · 可信 ${c.credible}/5</span>` : ""}${kw}
       </div>
       ${sum ? `<div class="sum">${esc(sum)}</div>` : ""}
-      <div class="links">${links || `<a href="${esc(c.links?.[0]?.url || "#")}" target="_blank">原文</a>`}
+      <div class="links">${links || `<a href="${esc(safeHref(c.links?.[0]?.url) || "#")}" target="_blank">原文</a>`}
         <button class="starbtn" data-cid="${c.cid}" title="收藏">${state.stars.has(c.cid) ? "★" : "☆"}</button>
         <button class="tts" data-cid="${c.cid}" title="朗读这条">听</button>
         <button class="deepen" data-cid="${c.cid}" data-title="${esc(title)}">深挖</button>
@@ -681,6 +681,12 @@ function renderList() {
 
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+}
+// 只放行 http/https：esc 挡不住 javascript: —— 恶意 RSS 给个 javascript: 链接，
+// 点一下就带着 127.0.0.1:5360 这个 origin 的权限跑脚本（能调本地 API）。
+function safeHref(u) {
+  const s = String(u == null ? "" : u).trim();
+  return /^https?:\/\//i.test(s) ? s : "";
 }
 
 async function refresh() {

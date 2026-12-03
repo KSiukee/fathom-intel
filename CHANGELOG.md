@@ -1,5 +1,30 @@
 # 更新日志
 
+## 0.10.2 — 2026-12-03
+
+链接白名单：`esc()` 挡不住 `javascript:`。
+
+### 安全
+
+- 新增 `intel.safe_link()` 与前端 `safeHref()`：**只放行 http/https**，其余（`javascript:`、
+  `data:`、`vbscript:`、空）一律渲染成不可点。
+- 危害链：恶意 RSS 只要把 `<link>` 写成 `javascript:...`，你在简报或界面里点一下，
+  脚本就带着 `127.0.0.1:5360` 这个 origin 的权限执行——**能调本机 API**。
+  `html.escape` 只转义字符，不校验协议，所以之前挡不住。
+- 加固位置：`render_html` 两处链接、前端收藏/卡片链接与缩略图 `src`（共 5 处）。
+- 测试：`test_backfill.py` 加 6 条断言（拦 4 类、放行 2 类）。
+
+### 边界说明（回答"模型能不能跑到软件外面"）
+
+- **看不到盘**：prompt 里只有文本（你的话 + 工具表 / 文章正文 + 搜索结果），
+  没有任何"读文件"的工具，也没有把本地文件塞进 prompt 的代码路径。
+- **造不出工具**：`TOOLS` 是 import 时构建的固定 dict，`execute()` 用 `TOOLS.get(name)`，
+  未知名字直接拒；全仓**没有 `eval` / `exec` / `importlib` / `pickle`**，
+  `subprocess` 只用于起 llama-server、taskkill、开 Edge 窗口（命令全写死）。
+  所以"自己造一个临时读写盘工具"在结构上不成立，不是靠策略拦的。
+- **现实风险在内容层**：模型/信源的输出会进 HTML 与界面。字符转义已覆盖，
+  这次补的是协议校验（`javascript:` 那条）。
+
 ## 0.10.1 — 2026-12-03
 
 助手安全加固：只允许公网 http/https。
