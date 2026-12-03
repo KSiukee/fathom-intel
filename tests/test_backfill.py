@@ -44,18 +44,19 @@ class _Big:
     def __enter__(self): return self
     def __exit__(self, *a): return False
 
-_orig_urlopen = intel.urllib.request.urlopen
+# http_get 现在走 intel._open()（要按代理策略选 opener），所以桩要打在 _open 上
+_orig_open = intel._open
 try:
-    intel.urllib.request.urlopen = lambda req, timeout=0: _Big(intel.MAX_HTTP_BYTES + 10)
+    intel._open = lambda req, timeout=0: _Big(intel.MAX_HTTP_BYTES + 10)
     try:
         intel.http_get("https://x.example/feed")
         ck("超大响应应被拒", False, "没抛异常")
     except ValueError as exc:
         ck("超大响应被拒", "MB" in str(exc), exc)
-    intel.urllib.request.urlopen = lambda req, timeout=0: _Big(1024)
+    intel._open = lambda req, timeout=0: _Big(1024)
     ck("正常大小放行", len(intel.http_get("https://x.example/feed")) == 1024)
 finally:
-    intel.urllib.request.urlopen = _orig_urlopen
+    intel._open = _orig_open
 
 print("[0] 链接白名单（javascript: 不挡会借用本机 origin 权限）")
 for bad in ("javascript:alert(1)", "data:text/html,<script>", "vbscript:x", ""):
