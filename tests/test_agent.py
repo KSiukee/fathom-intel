@@ -42,6 +42,22 @@ print("\n[2] 工具校验")
 ck("未知工具被拒", agent.execute("drop_database", {}, {}).get("ok") is False)
 ck("缺参数不崩", isinstance(agent.execute("spend", {}, {}), dict))
 
+print("\n[2.5] URL 白名单（注入防线）")
+for bad, why in [("file:///C:/Windows/win.ini", "file"),
+                 ("http://127.0.0.1:5360/api/settings", "本机"),
+                 ("http://localhost:8099/v1", "localhost"),
+                 ("http://192.168.1.1/feed", "内网"),
+                 ("http://10.0.0.5/feed", "内网"),
+                 ("ftp://example.com/feed", "ftp"),
+                 ("", "空")]:
+    okflag, reason = agent._safe_url(bad)
+    ck(f"拦 {bad or '空串'}", okflag is False, reason)
+ck("放行公网 https", agent._safe_url("https://www.theverge.com/rss/index.xml")[0] is True)
+ck("放行公网 http", agent._safe_url("http://example.com/feed")[0] is True)
+# 探针也要真的拦：file:// 不该走进 http_get
+ck("probe 拦 file://", agent.probe_source("file:///C:/x").get("ok") is False,
+   agent.probe_source("file:///C:/x"))
+
 print("\n[3] 信源探测（打桩）")
 orig_get = intel.http_get
 RSS = b"<rss><channel><item><title>a</title></item><item><title>b</title></item></channel></rss>"

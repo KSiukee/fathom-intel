@@ -70,9 +70,41 @@ def _add_tags(args: dict, cfg: dict) -> dict:
             "data": {"category": category, "added": added}}
 
 
+def _safe_url(url: str) -> tuple[bool, str]:
+    """只允许公网 http/https。
+
+    为什么必须拦：`intel.http_get` 就是裸 `urlopen`，`file://` 和内网地址都连得上。
+    探针虽然只回"通不通/延时/条数"不回正文，但 `add_sources` 会把 URL **写进
+    sources.json 并每轮去拉**——那是一条持久化污染路径，必须先堵。
+    """
+    import ipaddress
+    import urllib.parse as up
+    try:
+        p = up.urlparse(str(url or "").strip())
+    except ValueError:
+        return False, "地址解析不了"
+    if p.scheme not in ("http", "https"):
+        return False, f"只允许 http/https（收到 {p.scheme or '空'}）"
+    host = (p.hostname or "").lower()
+    if not host:
+        return False, "没有主机名"
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        return False, "不连本机/局域网地址"
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True, ""                      # 域名，放行
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+        return False, f"不连内网地址（{host}）"
+    return True, ""
+
+
 def probe_source(url: str, timeout: float = 12.0) -> dict:
     """探一个 RSS/Atom：通不通、延时、能解析出几条。**不写任何东西。**"""
     import intel
+    ok, why = _safe_url(url)
+    if not ok:
+        return {"ok": False, "ms": 0, "error": why}
     t0 = time.time()
     try:
         raw = intel.http_get(url, timeout)
@@ -152,9 +184,9 @@ def _add_sources(args: dict, cfg: dict) -> dict:
         if r["url"] in have:
             skipped.append(r["name"] + "(已存在)")
             continue
-        srcs.append({"name": r["name"], "kind": "rss", "url": r["url"],
+        srcs.append({"name": r["name"][:60], "kind": "rss", "url": r["url"],
                      "tier": 2, "lang": "en",
-                     "category": r.get("category") or ""})
+                     "category": str(r.get("category") or "")[:20]})
         added.append(f"{r['name']}({r['ms']}ms)")
     if added:
         try:
