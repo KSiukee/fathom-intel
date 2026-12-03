@@ -76,10 +76,10 @@
       "per_minute": 0.15
     },
     "moss_search": {
-      "per_call": 0.012
+      "per_call": 0.005
     },
     "deepseek_search": {
-      "per_call": 0.012
+      "per_call": 0.005
     }
   },
   "fetch": {

@@ -31,10 +31,12 @@ DEFAULT_PRICES = {
     "deepseek": {"in_per_m": 0.5, "out_per_m": 2.0, "cache_in_per_m": 0.1},
     "moss_tts": {"per_10k_chars": 1.20},
     "moss_live": {"per_minute": 0.15},
-    # 搜索打的是 DeepSeek 的 /v1/tools/search，不是 MOSS 的（原来名字起错了）。
-    # 单价是**占位值**：请按 DeepSeek 账单核对 config.prices.deepseek_search.per_call。
-    "deepseek_search": {"per_call": 0.012},
-    "moss_search": {"per_call": 0.012},      # 老账本兼容：早期行用的是这个名字
+    # 搜索打的是 DeepSeek 的 /v1/tools/search（独立接口），按次计费。
+    # 官方价目（2026-12-04 核对）：Search API ¥5 / 1,000 次成功请求 = ¥0.005/次。
+    # 注意区分：**调用模型时触发的**服务端搜索（联网工具 / web_search）自 2026-11-18 12:00 起
+    # 不再单独计费、只按 token 算；本程序走的是独立接口，所以仍按次计。
+    "deepseek_search": {"per_call": 0.005},
+    "moss_search": {"per_call": 0.005},      # 老账本兼容：早期行用的是这个名字
 }
 
 
