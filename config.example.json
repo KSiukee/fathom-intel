@@ -36,7 +36,8 @@
   "moss": {
     "api_key": "",
     "voice_id": "",
-    "day_count": 6
+    "day_count": 6,
+    "all": false
   },
   "online_llm": {
     "enabled": false,

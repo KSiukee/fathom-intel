@@ -1190,10 +1190,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not clusters:
                     self.send_json({"ok": False, "error": "这天没有条目"}, 404)
                     return
-                limit = int(payload.get("limit") or (cfg.get("moss") or {}).get("day_count") or 6)
+                moss = cfg.get("moss") or {}
+                # limit=0 表示"全部念"（由 limit 推导；标题也按实际条数算）
+                limit = int(payload.get("limit") if payload.get("limit") is not None
+                            else (0 if moss.get("all") else (moss.get("day_count") or 6)))
                 script = _tts.script_for_day(clusters, data.get("day") or "", limit)
                 out = _tts.speak(cfg, "day-" + (data.get("day") or "today"), script, force=force, kind="tts.day")
-                out["title"] = f"{data.get('day') or ''} 今日播报（{min(limit, len(clusters))} 条）"
+                n = len(clusters) if limit <= 0 else min(limit, len(clusters))
+                out["title"] = f"{data.get('day') or ''} 今日播报（{n} 条）"
             self.send_json(out)
             return
         self.send_error(404)

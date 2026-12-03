@@ -61,6 +61,12 @@ select:focus{outline:none;border-color:var(--accent)}
 .arcdet{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding:9px 11px;
   border:1px solid var(--line);border-radius:6px;font-size:12.5px;color:var(--ink-soft)}
 .arcdet .t{color:var(--ink);font-weight:600}
+.menu.cs > .btn{width:100%;display:flex;justify-content:space-between;align-items:center;
+  gap:8px;text-align:left;font-weight:400}
+.menu.cs > .btn::after{content:"";flex:0 0 auto;width:0;height:0;opacity:.55;
+  border-left:4px solid transparent;border-right:4px solid transparent;border-top:5px solid currentColor}
+.menu.cs .menu-list{left:0;right:0;min-width:0}
+.native-hidden{display:none}
 #catBtn{max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 html{scrollbar-color:var(--line) transparent;scrollbar-width:thin}
 ::-webkit-scrollbar{width:10px;height:10px}
@@ -333,9 +339,11 @@ button,input{font:inherit;color:inherit}
               <span class="fctl"><input id="dsBase" placeholder="https://api.deepseek.com"></span></div>
             <div class="frow"><span class="flab">模型</span>
               <span class="fctl"><input id="dsModel" placeholder="deepseek-flash">
+                <span class="menu" id="modelMenu" style="display:none">
+                  <button class="btn" id="modelBtn" type="button">选</button>
+                  <div class="menu-list" id="modelList"></div>
+                </span>
                 <button class="btn" id="detectModels">检测</button></span></div>
-            <div class="frow"><span class="flab"></span>
-              <span class="fctl"><select id="dsModelList" style="display:none"></select></span></div>
             <label class="fcheck"><input type="checkbox" id="onlineEnabled"> 深挖时用在线 LLM（否则用本地）</label>
 
             <div class="fgrp">本地模型（翻译 / 判别 / 深挖）</div>
@@ -352,6 +360,15 @@ button,input{font:inherit;color:inherit}
             <label class="fcheck"><input type="checkbox" id="lmNoThink"> 关闭思考（Qwen3 必开，不然翻译慢 4 倍）</label>
             <label class="fcheck"><input type="checkbox" id="lmAutoStart"> 抓取时自动拉起本地模型</label>
             <div class="tip" id="localWarn"></div>
+
+            <div class="fgrp">连通性自检</div>
+            <div class="frow"><span class="flab"></span>
+              <span class="fctl">
+                <button class="btn" id="testLocal">测试本地</button>
+                <button class="btn" id="testSearch">测试搜索</button>
+                <button class="btn" id="testChat">测试在线</button>
+                <button class="btn" id="stopModel" style="display:none">停止本地</button>
+              </span></div>
           </div>
 
           <div class="set-sec" data-sec="fetch">
@@ -379,7 +396,8 @@ button,input{font:inherit;color:inherit}
             <div class="frow"><span class="flab">音色</span>
               <span class="fctl"><select id="mossVoice"><option value="">（未选）</option></select>
                 <button class="btn" id="loadVoices">刷新</button></span></div>
-            <div class="frow"><span class="flab">每天念几条</span>
+            <label class="fcheck"><input type="checkbox" id="mossAll"> 念全部（不限制条数）</label>
+            <div class="frow" id="mossCountRow"><span class="flab">每天念几条</span>
               <span class="fctl"><input id="mossCount" type="number" min="1" max="15" value="6"></span></div>
             <div class="fhint">按字符计费（¥1.20/万字符），一轮整天播报约两分钱；音频缓存在 data/audio。</div>
           </div>
@@ -392,7 +410,7 @@ button,input{font:inherit;color:inherit}
                 <option value="monthly">按月份（上个月及更早归档）</option>
                 <option value="days">按天数（多少天以前归档）</option>
               </select></span></div>
-            <div class="frow"><span class="flab">天数</span>
+            <div class="frow" id="arcDaysRow"><span class="flab">天数</span>
               <span class="fctl"><input type="number" id="arcDays" min="1" max="3650" step="1" placeholder="90"></span></div>
             <div class="tip" id="arcTip"></div>
             <div class="fhint">归档只是把老日期从左侧列表藏起来，<b>不删数据</b>；要真删去左栏「归档」页。</div>
@@ -424,11 +442,7 @@ button,input{font:inherit;color:inherit}
     </div>
     <div class="modal-foot">
       <span id="setMsg" class="muted"></span><span class="spacer"></span>
-      <button class="btn" id="testLocal">测试本地</button>
-      <button class="btn" id="testSearch">测试搜索</button>
-      <button class="btn" id="testChat">测试在线</button>
-      <button class="btn" id="stopModel" style="display:none">停止本地</button>
-      <button class="btn primary" id="saveSettings">保存</button>
+      <span class="muted" id="autoSaveHint">改动会自动保存</span>
     </div>
   </div>
 </div>
@@ -1155,6 +1169,10 @@ $("#openSettings").onclick = async () => {
   const arc = cfg.archive || {};
   $("#arcMode").value = arc.mode || "off";
   $("#arcDays").value = arc.days || 90;
+  $("#mossAll").checked = !!moss.all;
+  syncArchiveRows();
+  syncVoiceRows();
+  syncAllSelects();
   $("#arcTip").innerHTML = arc.mode === "off"
     ? "关闭时所有日期都在日期列表里。归档只是从列表隐藏，<b>不删数据</b>；要真的删请去「归档」页。"
     : `当前规则下，<b>≤ ${arc.cutoff || "—"}</b> 的日子会自动归档（抓取后和打开界面时各检查一次）。`;
@@ -1211,6 +1229,7 @@ function renderSources() {
     srcData.splice(Number(b.dataset.delsrc), 1);
     renderSources();
   });
+  applyCustomSelects(box);
 }
 
 $("#addSrc").onclick = () => {
@@ -1231,18 +1250,25 @@ $("#stopModel").onclick = async () => {
 async function detectModels() {
   const r = await (await fetch("/api/settings/models", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_key: $("#dsKey").value.trim(), base_url: $("#dsBase").value.trim() }) })).json();
   if (!r.ok) { $("#setMsg").textContent = "检测失败：" + (r.error || ""); return; }
-  const sel = $("#dsModelList");
-  sel.style.display = "";
-  sel.innerHTML = r.models.map((m) => `<option ${m === $("#dsModel").value ? "selected" : ""}>${esc(m)}</option>`).join("");
-  if (r.default) {
-    $("#dsModel").value = r.default;
-    sel.value = r.default;
-  }
+  // 自绘菜单：选完直接填进输入框，不再多出一个"跟输入框重复"的下拉
+  const list = $("#modelList");
+  list.innerHTML = r.models.map((m) =>
+    `<button class="mi${m === $("#dsModel").value ? " on" : ""}" data-model="${esc(m)}">${esc(m)}</button>`).join("");
+  document.querySelectorAll("#modelList .mi").forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      $("#dsModel").value = b.dataset.model;
+      closeMenus();
+      scheduleSave();
+    };
+  });
+  $("#modelMenu").style.display = r.models.length ? "" : "none";
+  $("#modelBtn").textContent = `${r.models.length} 个`;
+  if (r.default) $("#dsModel").value = r.default;
   $("#setMsg").textContent = `检测到 ${r.models.length} 个模型（默认 ${r.default || "无"}）`;
 }
 $("#detectModels").onclick = detectModels;
 $("#dsKey").addEventListener("blur", () => { if ($("#dsKey").value.trim()) detectModels(); });
-$("#dsModelList").onchange = (e) => { $("#dsModel").value = e.target.value; };
 
 // 设置：左列选分类，右列只显示那一类（设置项一多，摊成一长列就没法看了）
 function setSettingsSection(sec) {
@@ -1256,8 +1282,8 @@ document.querySelectorAll("#setNav .set-nav-i").forEach((b) => {
   b.onclick = () => setSettingsSection(b.dataset.sec);
 });
 
-$("#saveSettings").onclick = async () => {
-  const body = {
+function settingsBody() {
+  return {
     deepseek: { api_key: $("#dsKey").value.trim(), base_url: $("#dsBase").value.trim(), model: $("#dsModel").value.trim() },
     online_llm: { enabled: $("#onlineEnabled").checked, use_for: ["deepen"] },
     local_model: { exe: $("#lmExe").value.trim(), model: $("#lmModel").value.trim(),
@@ -1271,14 +1297,58 @@ $("#saveSettings").onclick = async () => {
              batch: batchVals.judge },
     translate: { batch: batchVals.translate },
     moss: { api_key: $("#mossKey").value.trim(), voice_id: $("#mossVoice").value,
-            day_count: Number($("#mossCount").value) || 6 },
+            day_count: Number($("#mossCount").value) || 6,
+            all: $("#mossAll").checked },
     dedupe: { cross_day: $("#crossDay").checked },
     archive: { mode: $("#arcMode").value, days: Number($("#arcDays").value) || 90 },
   };
-  const r = await (await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
-  $("#dsKey").value = "";
-  $("#setMsg").textContent = r.ok ? "已保存" : "保存失败";
-};
+}
+
+// 自动保存：改动停手 700ms 就存一次；内容没变不重复提交
+let saveTimer = 0;
+let lastSavedJSON = "";
+async function doSave() {
+  const body = settingsBody();
+  const sig = JSON.stringify(body);
+  if (sig === lastSavedJSON) return;
+  try {
+    const r = await (await fetch("/api/settings", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: sig,
+    })).json();
+    if (r.ok) {
+      lastSavedJSON = sig;
+      $("#dsKey").value = "";                  // key 回填成掩码前先清空输入
+      const t = new Date();
+      $("#setMsg").textContent = `已保存 ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+    } else {
+      $("#setMsg").textContent = "保存失败";
+    }
+  } catch (e) {
+    $("#setMsg").textContent = "保存失败：" + ((e && e.message) || e);
+  }
+}
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(doSave, 700);
+}
+// 设置里任何输入/选择变动都触发自动保存
+document.querySelectorAll("#setPane input, #setPane select").forEach((el) => {
+  el.addEventListener("input", scheduleSave);
+  el.addEventListener("change", scheduleSave);
+});
+// 归档：只有「按天数」才显示天数这一行
+function syncArchiveRows() {
+  const showDays = $("#arcMode").value === "days";
+  $("#arcDaysRow").style.display = showDays ? "" : "none";
+}
+$("#arcMode").addEventListener("change", syncArchiveRows);
+// 语音「念全部」→ 条数输入置灰
+function syncVoiceRows() {
+  const all = $("#mossAll").checked;
+  $("#mossCount").disabled = all;
+  $("#mossCountRow").style.opacity = all ? ".45" : "";
+}
+$("#mossAll").addEventListener("change", syncVoiceRows);
 
 async function testTarget(target) {
   $("#setMsg").textContent = "测试中…";
@@ -1356,13 +1426,66 @@ function closeMenus() {
 }
 function toggleMenu(id, ev) {
   ev.stopPropagation();
-  const box = $(id);
+  const box = typeof id === "string" ? $(id) : id;
+  if (!box) return;
   const wasOn = box.classList.contains("on");
   closeMenus();
   if (!wasOn) box.classList.add("on");
 }
+
+// ---------------------------------------------------------------- 自绘下拉
+// 原生 select 的**弹层**永远是系统样式（appearance:none 只管收起态），深浅两套下都难看。
+// 这里把每个 select 藏起来，用同一套 .menu 组件代理显示；select 仍是真相源，
+// 现有代码继续读 .value 不受影响。
+function customSelect(sel) {
+  if (!sel || sel.dataset.cs === "1") return;
+  sel.dataset.cs = "1";
+  const box = document.createElement("div");
+  box.className = "menu cs";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn";
+  const list = document.createElement("div");
+  list.className = "menu-list";
+  box.append(btn, list);
+  sel.parentNode.insertBefore(box, sel);
+  sel.classList.add("native-hidden");
+  const sync = () => {
+    const opt = sel.options[sel.selectedIndex];
+    btn.textContent = opt ? opt.text : "";
+    list.innerHTML = "";
+    [...sel.options].forEach((o) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "mi" + (o.selected ? " on" : "");
+      b.textContent = o.text;
+      b.onclick = (e) => {
+        e.stopPropagation();
+        sel.value = o.value;
+        sync();
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        closeMenus();
+      };
+      list.appendChild(b);
+    });
+  };
+  btn.onclick = (e) => toggleMenu(box, e);
+  sel.addEventListener("change", sync);
+  new MutationObserver(sync).observe(sel, { childList: true, subtree: true });
+  sel._csSync = sync;
+  sync();
+}
+function applyCustomSelects(root) {
+  (root || document).querySelectorAll("select:not([data-cs])").forEach(customSelect);
+}
+// 程序里给 select 赋 .value 不会触发 change，界面上那颗自绘按钮得手动重画
+function syncAllSelects() {
+  document.querySelectorAll("select[data-cs]").forEach((s) => { if (s._csSync) s._csSync(); });
+}
+window.applyCustomSelects = applyCustomSelects;
 $("#exportBtn").onclick = (e) => toggleMenu("#exportMenu", e);
 $("#catBtn").onclick = (e) => toggleMenu("#catMenu", e);
+$("#modelBtn").onclick = (e) => toggleMenu("#modelMenu", e);
 document.querySelectorAll("#exportMenu .mi").forEach((b) => {
   b.onclick = (e) => {
     e.stopPropagation();
@@ -1593,6 +1716,7 @@ load().then(() => {
 setInterval(poll, 5000);
 maybeOnboarding();
 refreshLedgerToday();
+applyCustomSelects();
 </script>
 </body>
 </html>

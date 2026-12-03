@@ -122,8 +122,12 @@ def script_for_item(item: dict) -> str:
 
 
 def script_for_day(items: list[dict], day: str = "", limit: int = 6) -> str:
-    """今日播报：开场 → 每条（来源/标题/一句摘要/判读）→ 收尾。"""
-    picked = [x for x in items[:max(1, limit)] if x]
+    """今日播报：开场 → 每条（来源/标题/一句摘要/判读）→ 收尾。
+
+    limit <= 0 表示**全部念**（不截断）。
+    """
+    pool = items if limit <= 0 else items[:max(1, limit)]
+    picked = [x for x in pool if x]
     if not picked:
         return ""
     lead = f"今天是 {day}。" if day else ""
