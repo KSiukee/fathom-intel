@@ -108,6 +108,7 @@ def init_db() -> None:
         CREATE TABLE IF NOT EXISTS star(cid TEXT PRIMARY KEY, day TEXT, created TEXT);
         CREATE TABLE IF NOT EXISTS seen(url TEXT PRIMARY KEY, title TEXT, first_seen TEXT);
         CREATE TABLE IF NOT EXISTS archive(day TEXT PRIMARY KEY, at TEXT, reason TEXT);
+        CREATE TABLE IF NOT EXISTS archive_exempt(day TEXT PRIMARY KEY, at TEXT);
         """)
         conn.commit()
         # 收藏快照：归档/删除某天之后，收藏的条目还要能看能读（不能只剩一个悬空 cid）
@@ -263,6 +264,11 @@ def public_settings() -> dict:
     arc = dict(cfg.get("archive") or {})
     cfg["archive"] = arc
     cfg["archive"]["cutoff"] = auto_archive_cutoff(cfg)
+    try:
+        import intel as _intel
+        cfg["_key_source"] = _intel.key_source(cfg)
+    except Exception:  # noqa: BLE001
+        cfg["_key_source"] = ""
     cfg["_local_alive"] = local_alive()
     return cfg
 
@@ -490,13 +496,16 @@ def archive_days(days: list[str], reason: str = "手动") -> int:
 
 
 def unarchive_days(days: list[str]) -> int:
+    """恢复这些天，并**记一条豁免**——否则下一次 /api/digest 的自动归档会立刻又把它收回去。"""
     if not days:
         return 0
     conn = db()
     try:
         n = 0
+        at = time.strftime("%Y-%m-%d %H:%M:%S")
         for d in days:
             n += conn.execute("DELETE FROM archive WHERE day=?", (d,)).rowcount
+            conn.execute("INSERT OR IGNORE INTO archive_exempt(day,at) VALUES(?,?)", (d, at))
         conn.commit()
         return n
     finally:
@@ -504,7 +513,11 @@ def unarchive_days(days: list[str]) -> int:
 
 
 def purge_days(days: list[str]) -> dict:
-    """彻底删除这些天的 digest。收藏的快照在 star 表里，不受影响。"""
+    """彻底删除这些天的 digest。收藏的快照在 star 表里，不受影响。
+
+    ⚠️ 老收藏可能是 `payload IS NULL`（payload 列是后加的）。删 digest 前必须**先补快照**，
+    否则删完就永远补不回来，收藏变幽灵，而 `kept_stars` 还会报"保留了 N 条"。
+    """
     if not days:
         return {"ok": True, "days": 0, "items": 0, "kept_stars": 0}
     conn = db()
@@ -515,8 +528,14 @@ def purge_days(days: list[str]) -> dict:
             cids = [r[0] for r in conn.execute("SELECT cid FROM digest WHERE day=?", (d,))]
             if cids:
                 marks = ",".join("?" * len(cids))
+                # ① 先给缺快照的收藏补上（趁 digest 还在），② 只数**补完仍可读**的那部分
+                conn.execute(
+                    "UPDATE star SET payload=(SELECT payload FROM digest "
+                    "WHERE digest.cid=star.cid ORDER BY digest.day DESC LIMIT 1) "
+                    "WHERE (payload IS NULL OR payload='') AND cid IN (" + marks + ")", cids)
                 kept += conn.execute(
-                    f"SELECT COUNT(*) FROM star WHERE cid IN ({marks})", cids).fetchone()[0]
+                    "SELECT COUNT(*) FROM star WHERE cid IN (" + marks + ") "
+                    "AND payload IS NOT NULL AND payload!=''", cids).fetchone()[0]
             total += conn.execute("DELETE FROM digest WHERE day=?", (d,)).rowcount
             conn.execute("DELETE FROM archive WHERE day=?", (d,))
         conn.commit()
@@ -567,7 +586,9 @@ def apply_auto_archive(cfg: dict | None = None) -> int:
     if not cutoff:
         return 0
     days = [d for (d,) in query(
-        "SELECT DISTINCT day FROM digest WHERE day <= ? AND day NOT IN (SELECT day FROM archive)",
+        "SELECT DISTINCT day FROM digest WHERE day <= ? "
+        "AND day NOT IN (SELECT day FROM archive) "
+        "AND day NOT IN (SELECT day FROM archive_exempt)",   # 手动恢复过的别再自动归档
         (cutoff,))]
     if not days:
         return 0
@@ -766,14 +787,44 @@ def assistant_chat(message: str) -> dict:
     return out
 
 
+MAX_RUN_SECONDS = 1800      # 一轮抓取的硬上限：超过就认为卡死，强制解锁
+
+
+def mark_fetch_started() -> None:
+    """记"这一轮真的开始了"。自动补抓的 10 分钟冷却看它——被占让路时不该刷新。"""
+    try:
+        DATA.mkdir(parents=True, exist_ok=True)
+        (DATA / ".fetch_at").write_text(str(int(time.time())), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def guard_stuck_run() -> None:
+    """给 STATE["running"] 一个服务端兜底。
+
+    原来它只能靠 run_pipeline 的 finally 清；那种路径一旦走不到（端点接了连接慢慢吐字节，
+    `urlopen(timeout=)` 只管单次 socket 读写），线程永远不返回 → running 永久为真 →
+    之后点抓取全被拒、助手永远回"已经在抓了"，只能杀进程。
+    """
+    if not STATE.get("running"):
+        return
+    started = STATE.get("started") or 0
+    if started and (time.time() - started) > MAX_RUN_SECONDS:
+        STATE["error"] = (STATE.get("error")
+                          or f"抓取超过 {MAX_RUN_SECONDS // 60} 分钟，已强制解锁")
+        STATE["running"] = False
+
+
 def status() -> dict:
     last = {}
     try:
         last = json.loads((DATA / "last_run.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pass
+    guard_stuck_run()
     return {"running": STATE["running"], "started": STATE["started"],
             "error": STATE["error"], "took": STATE["took"],
+            "busy": STATE.get("busy", False),
             "stage": STATE.get("stage", ""), "done": STATE.get("done", 0),
             "total": STATE.get("total", 0),
             "llm": STATE.get("llm", ""), "last_run": last}
@@ -785,11 +836,21 @@ def ensure_llm() -> str:
     import urllib.error
 
     def alive() -> bool:
+        # 端口必须跟"要拉起的那个"一致：原来硬编码 8081、启动却用配置里的 8099，
+        # 本地模式下每轮都会以为没起、再拉一个模型起来并空等 90 秒。
         try:
-            with urllib.request.urlopen("http://127.0.0.1:8081/v1/models", timeout=2) as r:
-                return r.status == 200
-        except (urllib.error.URLError, OSError):
-            return False
+            cfg0 = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+            port0 = int((cfg0.get("local_model") or {}).get("port") or 8099)
+        except (OSError, ValueError, TypeError):
+            port0 = 8099
+        for cand in {port0, 8081}:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{cand}/v1/models", timeout=2) as r:
+                    if r.status == 200:
+                        return True
+            except (urllib.error.URLError, OSError):
+                continue
+        return False
 
     if alive():
         return "翻译服务已在运行"
@@ -824,12 +885,7 @@ def run_pipeline(category: str = "") -> None:
     if STATE["running"]:
         return
     STATE.update(running=True, started=time.time(), error="", took=0.0,
-                 stage="", done=0, total=0)
-    try:
-        DATA.mkdir(parents=True, exist_ok=True)
-        (DATA / ".fetch_at").write_text(str(int(time.time())), encoding="utf-8")
-    except OSError:
-        pass
+                 stage="", done=0, total=0, busy=False)
     try:
         try:
             ONBOARD_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -857,8 +913,13 @@ def run_pipeline(category: str = "") -> None:
                                                            category=category))
             finally:
                 intel.set_progress_hook(None)
-            if code != 0:
-                STATE["error"] = "抓取失败（详见 data/fathom.log）"
+            if code == 3:
+                # 让路：另一轮在跑。不是失败，也**不写** .fetch_at（否则会顶掉自动补抓冷却）
+                STATE["busy"] = True
+            else:
+                mark_fetch_started()
+                if code != 0:
+                    STATE["error"] = "抓取失败（详见 data/fathom.log）"
         else:
             cmd = [sys.executable, str(ROOT / "intel.py")]
             if category:
@@ -989,6 +1050,30 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_error(404)
 
+    timeout = 30          # 慢连接不许无限占线程（Content-Length: -1 那种）
+
+    MAX_BODY = 1 << 20    # 1MB：设置/归档/工具参数都用不了更多
+
+    def _body(self) -> bytes:
+        """统一读 body：长度必须可解析、非负、不超上限。坏请求直接当空 body。"""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            return b"{}"
+        if n <= 0 or n > self.MAX_BODY:
+            return b"{}"
+        try:
+            return self.rfile.read(n) or b"{}"
+        except OSError:
+            return b"{}"
+
+    def _json(self) -> dict:
+        try:
+            obj = json.loads(self._body().decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError):
+            return {}
+        return obj if isinstance(obj, dict) else {}
+
     def _post_ok(self) -> bool:
         """只接受本页发出的 JSON 请求。
 
@@ -1015,8 +1100,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"ok": False, "error": "拒绝跨站请求"}, 403)
             return
         if self.path == "/api/deepen":
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length else b"{}"
+            body = self._body()
             try:
                 cid = json.loads(body.decode("utf-8") or "{}").get("cid", "")
             except ValueError:
@@ -1028,8 +1112,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"ok": True, "running": True})
             return
         if self.path == "/api/ask/clear":
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length else b"{}"
+            body = self._body()
             import intel
             cid = intel.safe_cid(json.loads(body.decode("utf-8") or "{}").get("cid", ""))
             if cid:
@@ -1040,16 +1123,21 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"ok": True})
             return
         if self.path == "/api/sources":
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length else b"{}"
+            body = self._body()
             try:
                 srcs = json.loads(body.decode("utf-8") or "{}").get("sources")
             except ValueError:
                 srcs = None
             if isinstance(srcs, list):
+                import agent as _agent
                 clean = []
                 for src in srcs:
                     if not isinstance(src, dict) or not src.get("url"):
+                        continue
+                    # 和助手那条路用**同一个**白名单：只放行公网 http(s)。
+                    # 不然"agent 有校验、HTTP API 没有"就是一条不对称的旁路。
+                    ok_url, _why = _agent._safe_url(src["url"])
+                    if not ok_url:
                         continue
                     clean.append({
                         "name": str(src.get("name") or src["url"])[:60],
@@ -1069,8 +1157,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"ok": True})
             return
         if self.path == "/api/topics":
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length else b"{}"
+            body = self._body()
             try:
                 data = json.loads(body.decode("utf-8") or "{}")
             except ValueError:
@@ -1080,8 +1167,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"ok": True, "topics": load_topics()})
             return
         if self.path == "/api/assistant":
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length else b"{}"
+            body = self._body()
             try:
                 msg = str(json.loads(body.decode("utf-8") or "{}").get("message", "")).strip()
             except ValueError:
@@ -1092,8 +1178,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(assistant_chat(msg))
             return
         if self.path == "/api/star":
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length else b"{}"
+            body = self._body()
             payload = json.loads(body.decode("utf-8") or "{}")
             cid = str(payload.get("cid", ""))
             if not cid:
@@ -1103,8 +1188,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"ok": True, "starred": on, "cids": star_cids()})
             return
         if self.path == "/api/archive":
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length else b"{}"
+            body = self._body()
             payload = json.loads(body.decode("utf-8") or "{}")
             action = str(payload.get("action") or "")
             days = [str(d) for d in (payload.get("days") or []) if d]
@@ -1125,8 +1209,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": False, "error": "未知 action"}, 400)
             return
         if self.path == "/api/ask":
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length else b"{}"
+            body = self._body()
             try:
                 payload = json.loads(body.decode("utf-8") or "{}")
             except ValueError:
@@ -1140,8 +1223,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if self.path == "/api/settings/models":
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length else b"{}"
+            body = self._body()
             try:
                 payload = json.loads(body.decode("utf-8") or "{}")
             except ValueError:
@@ -1150,8 +1232,7 @@ class Handler(BaseHTTPRequestHandler):
                                          str(payload.get("base_url") or "")))
             return
         if self.path in ("/api/settings", "/api/settings/test"):
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length else b"{}"
+            body = self._body()
             try:
                 payload = json.loads(body.decode("utf-8") or "{}")
             except ValueError:
@@ -1172,8 +1253,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"ok": True, "output": out[-300:]})
             return
         if self.path == "/api/refresh":
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length else b"{}"
+            body = self._body()
             try:
                 category = str(json.loads(body.decode("utf-8") or "{}").get("category", ""))
             except ValueError:
@@ -1184,8 +1264,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path in ("/api/tts/item", "/api/tts/day"):
             import tts as _tts
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length else b"{}"
+            body = self._body()
             try:
                 payload = json.loads(body.decode("utf-8") or "{}")
             except ValueError:

@@ -90,7 +90,15 @@ def fetch_lock_path() -> Path:
     return DATA_DIR / ".fetch.lock"
 
 
-def acquire_fetch_lock(max_age: float = 180.0) -> bool:
+LOCK_TOKEN = {"tid": ""}
+
+
+def _new_token() -> str:
+    import uuid
+    return uuid.uuid4().hex
+
+
+def acquire_fetch_lock(max_age: float = 600.0) -> bool:
     """抢锁。返回 False = 已有一轮在跑。
 
     存活判断靠**心跳**：抓取过程里 `_stage()` 会不断 touch 这个文件，
@@ -109,8 +117,9 @@ def acquire_fetch_lock(max_age: float = 180.0) -> bool:
             log(f"[lock] 接管陈旧锁（{int(age)} 秒前留下的）")
             path.unlink(missing_ok=True)
         fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        LOCK_TOKEN["tid"] = _new_token()
         try:
-            os.write(fd, str(os.getpid()).encode())
+            os.write(fd, f"{os.getpid()}:{LOCK_TOKEN['tid']}".encode())
         finally:
             os.close(fd)
         return True
@@ -121,9 +130,22 @@ def acquire_fetch_lock(max_age: float = 180.0) -> bool:
         return True
 
 
-def release_fetch_lock() -> None:
+def _lock_is_ours() -> bool:
+    """锁里第一个字段是 pid，第二个是本次持有者的随机 token。"""
     try:
+        raw = fetch_lock_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        return False
+    return LOCK_TOKEN["tid"] and raw.endswith(":" + LOCK_TOKEN["tid"])
+
+
+def release_fetch_lock() -> None:
+    """**只删自己那把**——原来无条件 unlink，A 结束时会删掉 B 的锁，第三轮又能进来。"""
+    try:
+        if LOCK_TOKEN["tid"] and not _lock_is_ours():
+            return
         fetch_lock_path().unlink(missing_ok=True)
+        LOCK_TOKEN["tid"] = ""
     except OSError:
         pass
 
@@ -140,7 +162,7 @@ def run_locked(args: argparse.Namespace) -> int:
     """带互斥的一轮抓取。计划任务、界面、CLI 都走这里。"""
     if not acquire_fetch_lock():
         log("[lock] 另一轮抓取正在进行，本次跳过")
-        return 0
+        return 3                     # 3 = 让路，不是成功也不是失败
     saved_run = dict(RUN)
     try:
         return run(args)
@@ -210,7 +232,11 @@ def http_post_json(url: str, body: dict, headers: dict | None = None,
 
 
 def load_search_key(cfg: dict) -> tuple[str, str]:
-    """密钥优先级：环境变量 → config.search.api_key → 继忆的 ~/.jiyi/settings.json。"""
+    """密钥优先级（**代码为准，别照抄文档**）：
+    config.search.api_key → config.deepseek.api_key → 环境变量 DEEPSEEK_API_KEY
+    → 最后才回退继忆的 ~/.jiyi/settings.json（复用别人的 key，出问题要能看见）。
+    返回 (key, base)。
+    """
     import os
     search = cfg.get("search", {})
     ds = cfg.get("deepseek", {})
@@ -224,6 +250,28 @@ def load_search_key(cfg: dict) -> tuple[str, str]:
         except (OSError, ValueError):
             key = ""
     return key, base.rstrip("/")
+
+
+def key_source(cfg: dict) -> str:
+    """这把 key 从哪来的：config / env / jiyi（别人的文件）/ 空。
+
+    情报台会**静默复用继忆的 key**（`~/.jiyi/settings.json`）。继忆哪天轮换或删了，
+    这里只会表现为 401 或"没有 key"，界面上得能一眼看出"现在用的是别人的"。
+    """
+    import os
+    ds = cfg.get("deepseek", {}) or {}
+    srch = cfg.get("search", {}) or {}
+    if srch.get("api_key") or ds.get("api_key"):
+        return "config"
+    if os.environ.get("DEEPSEEK_API_KEY"):
+        return "env"
+    try:
+        settings = json.loads((Path.home() / ".jiyi" / "settings.json").read_text(encoding="utf-8"))
+        if settings.get("api_key"):
+            return "jiyi"
+    except (OSError, ValueError):
+        pass
+    return ""
 
 
 def _local_url(base: str) -> bool:
@@ -833,6 +881,7 @@ def _post_chat(messages: list[dict], tr: dict, temperature: float = 0.2,
     故意不带 response_format=json_object：JSONL 多行不是合法 JSON 对象，开了会被拒或被包一层。
     顺带把服务端回的 usage 累进 USAGE（云端才给；本地通常没有），用于算一轮的真实 token 账。
     """
+    touch_fetch_lock()          # 心跳：单批 LLM 可能跑 300s
     base = (tr.get("base_url") or "").rstrip("/")
     if not base:
         return ""
@@ -1238,6 +1287,19 @@ def render_card(group: list[dict], translated: dict[str, dict], compact: bool = 
             f"{body}<div class='sum-orig'>原文：{links}</div></div>")
 
 
+def _md(text: str, limit: int = 0) -> str:
+    """Markdown 里的一行文本：折叠换行 + 转义尖括号/方括号/反引号。
+
+    外部 feed 的 title、模型输出的 why/summary 都可能带 `[点我](javascript:...)`
+    或实体编码的 `<img onerror>`，原样落盘后被支持 raw HTML 的查看器打开就执行。
+    """
+    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    if limit:
+        t = t[:limit]
+    return (t.replace("\\", "\\\\").replace("<", "&lt;").replace(">", "&gt;")
+             .replace("[", "\\[").replace("]", "\\]").replace("`", "\\`"))
+
+
 def render_md(day: str, clusters: list[list[dict]], cfg: dict, tr_note: str,
               health: list[tuple[str, str]], kw_alerts: list[str]) -> str:
     translated = cfg.get("_translated", {})
@@ -1249,18 +1311,18 @@ def render_md(day: str, clusters: list[list[dict]], cfg: dict, tr_note: str,
         lead = group[0]
         tr = translated.get(lead["url"], {})
         title = tr.get("t") or lead["title"]
-        lines.append(f"## {title}")
+        lines.append(f"## {_md(title)}")
         if tr.get("t"):
-            lines.append(f"*{lead['title']}*")
-        lines.append(f"- 来源：{' / '.join(i['source'] for i in group[:3])}")
+            lines.append(f"*{_md(lead['title'])}*")
+        lines.append(f"- 来源：{_md(' / '.join(i['source'] for i in group[:3]))}")
         if lead.get("fresh"):
-            lines.append(f"- 判别：时效 {lead['fresh']}/5 · 可信 {lead['credible']}/5 · {lead.get('why', '')}")
+            lines.append(f"- 判别：时效 {lead['fresh']}/5 · 可信 {lead['credible']}/5 · {_md(lead.get('why', ''))}")
         summary = tr.get("s") or lead["summary"]
         if summary:
-            lines.append(f"- 摘要：{summary[:400]}")
-        lines.append(f"- 原文：{lead['url']}")
+            lines.append(f"- 摘要：{_md(summary, 400)}")
+        lines.append(f"- 原文：{safe_link(lead['url'])}")
         lines.append("")
-    lines += ["---", "源状态："] + [f"- {n}：{s}" for n, s in health]
+    lines += ["---", "源状态："] + [f"- {_md(n)}：{_md(st)}" for n, st in health]
     return "\n".join(lines)
 
 
@@ -1574,6 +1636,9 @@ def run(args: argparse.Namespace) -> int:
             conn = sqlite3.connect(DATA_DIR / "intel.db")
             try:
                 conn.execute("DELETE FROM archive WHERE day=?", (day,))
+                conn.execute("CREATE TABLE IF NOT EXISTS archive_exempt(day TEXT PRIMARY KEY, at TEXT)")
+                conn.execute("INSERT OR IGNORE INTO archive_exempt(day,at) VALUES(?,?)",
+                             (day, datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
                 conn.commit()
             finally:
                 conn.close()

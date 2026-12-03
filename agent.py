@@ -310,12 +310,45 @@ def parse_route(text: str) -> dict:
     return obj if isinstance(obj, dict) else {}
 
 
+_DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _as_list(v, limit: int = 20) -> list[str]:
+    """模型常把数组写成字符串；直接迭代会把 "摄影" 拆成 "摄","影"。"""
+    if isinstance(v, str):
+        v = [v]
+    if not isinstance(v, list):
+        return []
+    return [str(x).strip() for x in v if str(x).strip()][:limit]
+
+
+def _clean_args(name: str, args: dict) -> dict:
+    """按工具收口参数：类型、长度、条数。不合法就丢，不猜。"""
+    a = dict(args)
+    if name == "archive":
+        a["days"] = [d for d in _as_list(a.get("days")) if _DAY_RE.fullmatch(d)][:400]
+        b = str(a.get("before") or "").strip()
+        a["before"] = b if _DAY_RE.fullmatch(b) else ""
+    elif name in ("add_tags",):
+        a["tags"] = _as_list(a.get("tags"), 20)
+        a["category"] = str(a.get("category") or "").strip()[:20]
+    elif name in ("add_sources", "check_sources"):
+        rows = a.get("sources")
+        rows = rows if isinstance(rows, list) else []
+        a["sources"] = [r for r in rows if isinstance(r, dict)][:5]   # 串行探测，别给太多
+    elif name == "backfill":
+        d = str(a.get("day") or "").strip()
+        a["day"] = d if _DAY_RE.fullmatch(d) else ""
+    return a
+
+
 def execute(name: str, args: dict, cfg: dict) -> dict:
     tool = TOOLS.get(str(name or ""))
     if not tool:
         return {"ok": False, "summary": f"没有这个工具：{name}", "data": {}}
     if not isinstance(args, dict):
         args = {}
+    args = _clean_args(str(name), args)
     try:
         return tool["fn"](args, cfg)
     except Exception as exc:                       # noqa: BLE001

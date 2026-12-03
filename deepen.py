@@ -21,6 +21,11 @@ DEEPEN_DIR = DATA / "deepen"
 
 
 def load_item(cid: str) -> dict | None:
+    """按 cid 取条目：先 digest，取不到再回退**收藏快照**。
+
+    没有这个回退的话，某天被彻底删除后，收藏里看得见、点「问这篇/朗读/深挖」却全都 404
+    —— 收藏就成了一具只能看的尸体。
+    """
     import intel
     cid = intel.safe_cid(cid)
     if not cid:
@@ -30,6 +35,12 @@ def load_item(cid: str) -> dict | None:
         row = conn.execute(
             "SELECT payload FROM digest WHERE cid=? ORDER BY day DESC LIMIT 1", (cid,)
         ).fetchone()
+        if not row:
+            row = conn.execute(
+                "SELECT payload FROM star WHERE cid=? AND payload IS NOT NULL AND payload!=''",
+                (cid,)).fetchone()
+    except sqlite3.Error:
+        row = None
     finally:
         conn.close()
     return json.loads(row[0]) if row else None

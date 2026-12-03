@@ -352,6 +352,8 @@ button,input{font:inherit;color:inherit}
                   <div class="menu-list" id="modelList"></div>
                 </span>
                 <button class="btn" id="detectModels">检测</button></span></div>
+            <div class="frow"><span class="flab">key 来源</span>
+              <span class="fctl"><span class="fhint" id="keySrc" style="margin:0">未配置</span></span></div>
             <label class="fcheck"><input type="checkbox" id="onlineEnabled"> 深挖时用在线 LLM（否则用本地）</label>
 
             <div class="fgrp">本地模型（翻译 / 判别 / 深挖）</div>
@@ -1180,6 +1182,10 @@ $("#openSettings").onclick = async () => {
   const moss = cfg.moss || {};
   $("#mossKey").value = "";
   $("#mossKey").placeholder = moss.api_key ? moss.api_key : "（未配置）";
+  const srcMap = { config: "设置里保存的", env: "环境变量 DEEPSEEK_API_KEY",
+                   jiyi: "⚠ 继忆的 ~/.jiyi/settings.json（不是本程序配的）" };
+  $("#keySrc").textContent = srcMap[cfg._key_source] || "未配置";
+  $("#keySrc").style.color = cfg._key_source === "jiyi" ? "var(--danger)" : "";
   $("#mossCount").value = moss.day_count || 6;
   const arc = cfg.archive || {};
   $("#arcMode").value = arc.mode || "off";

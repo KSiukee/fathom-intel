@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import sys
 import urllib.error
 import urllib.parse
@@ -166,9 +167,29 @@ def _meta(path: Path) -> dict:
         return {}
 
 
+_INFLIGHT: dict[str, "threading.Lock"] = {}
+_INFLIGHT_GUARD = threading.Lock()
+
+
+def _name_lock(name: str) -> "threading.Lock":
+    with _INFLIGHT_GUARD:
+        return _INFLIGHT.setdefault(name, threading.Lock())
+
+
 def speak(cfg: dict, name: str, text: str, force: bool = False,
           kind: str = "tts") -> dict:
-    """把 text 合成到 <name>.mp3，命中缓存直接返回。永不抛异常。"""
+    """把 text 合成到 <name>.mp3，命中缓存直接返回。永不抛异常。
+
+    同一 name 并发调用会被串行化：两次都过缓存检查 → 各合成一遍（双份钱），
+    而且后写的那次可能被 GET /api/audio 读到半截 mp3。
+    """
+    with _name_lock(name):
+        return _speak_locked(cfg, name, text, force, kind)
+
+
+def _speak_locked(cfg: dict, name: str, text: str, force: bool = False,
+                  kind: str = "tts") -> dict:
+    """speak 的本体（调用方已持 name 级锁）。"""
     text = (text or "").strip()
     if not text:
         return {"ok": False, "error": "没有可播报的文本"}
