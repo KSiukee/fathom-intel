@@ -1576,16 +1576,21 @@ function addMsg(who, text, cls) {
   $("#assistBody").scrollTop = $("#assistBody").scrollHeight;
 }
 
+function assistMeta(h) {
+  const bits = [];
+  if (h.tool) bits.push(`工具 ${h.tool}` + (h.level === "cost" ? "（花钱）" : ""));
+  if (h.cost) bits.push(`本轮 ¥${Number(h.cost).toFixed(4)}`);
+  if (h.via === "online") bits.push("云端");
+  else if (h.via === "local") bits.push("本地");
+  return bits.length ? `\n（${bits.join(" · ")}）` : "";
+}
+
 async function openAssistant() {
   $("#assistBody").innerHTML = "";
   const r = await (await fetch("/api/assistant")).json();
   (r.history || []).forEach((h) => {
     addMsg("你", h.q, "user");
-    let extra = "";
-    if (h.added && h.added.length) extra += `新增标签：${h.added.join("、")}`;
-    if (h.fetch) extra += (extra ? " · " : "") + "已开始抓取";
-    if (h.via === "online") extra += (extra ? " · " : "") + "云端 Flash";
-    addMsg("助手", h.reply + (extra ? `\n（${extra}）` : ""), "bot");
+    addMsg("助手", h.reply + assistMeta(h), "bot");
   });
   $("#assistModal").classList.add("on");
   setTimeout(() => $("#assistInput").focus(), 100);
@@ -1603,13 +1608,10 @@ async function sendAssistant() {
   const r = await (await fetch("/api/assistant", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: msg }) })).json();
   last.remove();
   btn.disabled = false;
-  if (!r.ok) { addMsg("助手", "失败：" + (r.error || ""), "bot"); return; }
-  let extra = "";
-  if (r.added && r.added.length) extra += `新增标签：${r.added.join("、")}`;
-  if (r.fetch) extra += (extra ? " · " : "") + "已开始抓取";
-  if (r.via === "online") extra += (extra ? " · " : "") + "云端 Flash";
-  addMsg("助手", r.reply + (extra ? `\n（${extra}）` : ""), "bot");
-  if (r.fetch) { toast("已开始抓取，稍后自动刷新"); }
+  if (!r.ok) { addMsg("助手", "失败：" + (r.error || r.say || ""), "bot"); return; }
+  addMsg("助手", (r.say || "") + assistMeta(r), "bot");
+  if (r.tool === "fetch" || r.tool === "backfill") toast("已开始，稍后自动刷新");
+  if (r.tool === "add_tags" || r.tool === "add_sources") loadCategories();
 }
 $("#openAssistant").onclick = openAssistant;
 $("#closeAssistant").onclick = () => $("#assistModal").classList.remove("on");

@@ -49,6 +49,8 @@ DATA_DIR = ROOT / "data"
 # 云端调用累计用量（本地 llama-server 通常不回 usage，那就只记 calls）。
 # 每轮跑完读它就知道这一轮花了多少 token；跑前先 reset_usage()。
 USAGE = {"calls": 0, "prompt": 0, "completion": 0, "total": 0, "cached": 0}
+# 最近一次云端回包的用量（助手用它算"这一句花了多少钱"）；空 dict = 这次没花钱
+LAST_USAGE: dict = {}
 
 # 本轮跑的是"哪一天"。日常抓取留空；补抓填目标日。
 # as_of 是"世界现在几点"的替身——补抓时用它代替 now 算时效/排序，
@@ -74,8 +76,12 @@ def fetch_lock_path() -> Path:
     return DATA_DIR / ".fetch.lock"
 
 
-def acquire_fetch_lock(max_age: float = 1800.0) -> bool:
-    """抢锁。返回 False = 已有一轮在跑。陈旧锁（超过 max_age，多半是上次崩了）直接接管。"""
+def acquire_fetch_lock(max_age: float = 180.0) -> bool:
+    """抢锁。返回 False = 已有一轮在跑。
+
+    存活判断靠**心跳**：抓取过程里 `_stage()` 会不断 touch 这个文件，
+    所以 mtime 超过 max_age 就说明那个进程没了（被强杀/崩溃），直接接管。
+    """
     path = fetch_lock_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -108,6 +114,14 @@ def release_fetch_lock() -> None:
         pass
 
 
+def touch_fetch_lock() -> None:
+    """打个心跳（改 mtime）。只改已存在的锁——**不负责创建**，
+    否则没持锁的人也会造出一把锁来挡别人。"""
+    path = fetch_lock_path()
+    if path.exists():
+        path.touch()
+
+
 def run_locked(args: argparse.Namespace) -> int:
     """带互斥的一轮抓取。计划任务、界面、CLI 都走这里。"""
     if not acquire_fetch_lock():
@@ -130,6 +144,11 @@ def set_progress_hook(fn) -> None:
 
 
 def _stage(name: str, done: int = 0, total: int = 0) -> None:
+    # 顺便给抓取锁打心跳：进程被强杀时锁会留下，靠 mtime 判断它还活着没有
+    try:
+        touch_fetch_lock()
+    except OSError:
+        pass
     fn = _PROGRESS
     if fn is None:
         return
@@ -760,6 +779,15 @@ def _log_usage(data: dict, base: str, model: str, kind: str) -> None:
         if not isinstance(u, dict):
             return
         details = u.get("prompt_tokens_details") or {}
+        global LAST_USAGE
+        LAST_USAGE = {
+            "prompt": int(u.get("prompt_tokens") or 0),
+            "cached": int(u.get("prompt_cache_hit_tokens")
+                          or (details.get("cached_tokens") if isinstance(details, dict) else 0)
+                          or 0),
+            "completion": int(u.get("completion_tokens") or 0),
+            "model": model,
+        }
         prefix = (RUN.get("kind") or "")
         ledger.record(
             "deepseek", (prefix + "." if prefix else "") + (kind or "llm"), model,

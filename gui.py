@@ -685,6 +685,14 @@ def save_topics(data: dict) -> None:
     TOPICS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def load_sources() -> list[dict]:
+    try:
+        data = json.loads((ROOT / "sources.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
 def assistant_history() -> list[dict]:
     try:
         return json.loads(ASSIST_PATH.read_text(encoding="utf-8")).get("history", [])
@@ -698,29 +706,16 @@ def assistant_save(history: list[dict]) -> None:
                            encoding="utf-8")
 
 
-def assistant_chat(message: str) -> dict:
+def _assistant_ask(prompt: str, cfg: dict) -> tuple[str, str]:
+    """一次路由调用：先按用途选端点，失败再退回云端一次。"""
     import intel
-    cfg = load_config()
-    data = load_topics()
-    cats = data.get("categories", [])
-    cat_lines = "\n".join(f"- {c.get('name')}: {'、'.join(c.get('tags', []))}" for c in cats)
-    prompt = (
-        "你是「情报台」的标签助手。用户会用自然语言让你给某个领域加关键词，或让你开始抓取。\n"
-        "当前分类与标签：\n" + (cat_lines or "（空）") + "\n\n"
-        f"用户说：{message}\n\n"
-        "只输出 JSON：{\"reply\":\"给用户看的一句话\","
-        "\"category\":\"要加进哪个大类（没有就新建，比如 摄影）\","
-        "\"add_tags\":[\"要新增的关键词\"],\"fetch\":true或false}\n"
-        "规则：关键词要具体、偏新闻（新品/发布/评测/行业动态），避免“摄影”这种泛主题词；"
-        "中英文都行、别太长；不要重复已有标签；"
-        "用户明确说“抓一下/开始抓/试试”时 fetch 才为 true；回复简洁。"
-    )
     tr = dict(intel.llm_endpoint(cfg, "assistant"))
     tr["no_think"] = True
-    parsed = intel.llm_json(prompt, tr, max_tokens=700, timeout=120, kind="assistant")
-    via = "local"
-    if not parsed and cfg.get("online_llm", {}).get("fallback", True):
-        # 本地模型没起/超时 → 退回 DeepSeek（默认 flash）
+    text = intel.llm_text(prompt, tr, max_tokens=700, timeout=90, kind="assistant")
+    if text:
+        return text, ("online" if intel.is_deepseek(tr.get("base_url", ""),
+                                                    tr.get("model", "")) else "local")
+    if cfg.get("online_llm", {}).get("fallback", True):
         key, base = intel.load_search_key(cfg)
         if key:
             base = base.rstrip("/")
@@ -728,46 +723,27 @@ def assistant_chat(message: str) -> dict:
                 base += "/v1"
             online = {"base_url": base,
                       "model": cfg.get("deepseek", {}).get("model") or "deepseek-flash",
-                      "api_key": key, "timeout": 90, "no_think": False}
-            parsed = intel.llm_json(prompt, online, max_tokens=700, timeout=90, kind="assistant")
-            via = "online" if parsed else "local"
-    parsed = parsed or {}
-    reply = str(parsed.get("reply") or "好的").strip()
-    category = str(parsed.get("category") or "").strip()
-    add_tags = [str(t).strip() for t in (parsed.get("add_tags") or []) if str(t).strip()]
+                      "api_key": key, "timeout": 90, "no_think": True}
+            text = intel.llm_text(prompt, online, max_tokens=700, timeout=90, kind="assistant")
+            if text:
+                return text, "online"
+    return "", "none"
 
-    added = []
-    if add_tags:
-        target = None
-        for c in cats:
-            if c.get("name") == category:
-                target = c
-                break
-        if target is None:
-            target = {"name": category or "未分类", "tags": []}
-            cats.append(target)
-        existing = set(target.get("tags", []))
-        for tag in add_tags:
-            if tag not in existing:
-                target.setdefault("tags", []).append(tag)
-                existing.add(tag)
-                added.append(tag)
-        data["categories"] = cats
-        save_topics(data)
 
-    started = False
-    if parsed.get("fetch") and added and not STATE["running"]:
-        threading.Thread(target=run_pipeline, daemon=True).start()
-        started = True
-    elif parsed.get("fetch") and not added:
-        reply += "（没有新标签，先不加抓取）"
-
+def assistant_chat(message: str) -> dict:
+    """助手：一次路由 → 调工具 → 回执（工具层见 agent.py）。"""
+    import agent
+    cfg = load_config()
+    out = agent.run(message, cfg, ask=_assistant_ask)
     history = assistant_history()
-    history.append({"q": message, "reply": reply, "category": category,
-                    "added": added, "fetch": started, "via": via})
+    history.append({"q": message, "reply": out.get("say") or "",
+                    "tool": out.get("tool") or "", "args": out.get("args") or {},
+                    "level": out.get("level") or "", "via": out.get("via") or "",
+                    "cost": out.get("cost") or 0})
     assistant_save(history)
-    return {"ok": True, "reply": reply, "category": category, "added": added,
-            "fetch": started, "via": via, "topics": load_topics()}
+    out["topics"] = load_topics()
+    out["sources"] = load_sources()
+    return out
 
 
 def status() -> dict:
