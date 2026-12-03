@@ -58,6 +58,20 @@ LAST_USAGE: dict = {}
 RUN = {"kind": "", "day": "", "as_of": None}
 
 
+CID_RE = re.compile(r"[0-9a-f]{12}")
+
+
+def safe_cid(cid) -> str:
+    """cid 白名单：情报条的 cid 就是 `sha1(url)[:12]`，只有小写十六进制。
+
+    这个函数是**所有"按 cid 拼路径"的地方的唯一入口**——不校验的话，
+    `cid="../../config"` 会让 `data/ask/../../config.json` 落到程序根目录，
+    配合删/读接口就是任意文件删除与读取。
+    """
+    s = str(cid or "").strip()
+    return s if CID_RE.fullmatch(s) else ""
+
+
 def day_bounds(day: str) -> tuple[float, float]:
     """目标日在本机时区的 [00:00, 次日 00:00) 时间戳。"""
     d = datetime.strptime(day, "%Y-%m-%d")
@@ -127,9 +141,12 @@ def run_locked(args: argparse.Namespace) -> int:
     if not acquire_fetch_lock():
         log("[lock] 另一轮抓取正在进行，本次跳过")
         return 0
+    saved_run = dict(RUN)
     try:
         return run(args)
     finally:
+        RUN.clear()
+        RUN.update(saved_run)          # 补抓会把 kind 置成 backfill，不还原会污染后续账本
         release_fetch_lock()
 
 
@@ -1290,13 +1307,22 @@ def save_db(items: list[dict]) -> None:
 
 
 def save_digest(day: str, groups: list[list[dict]], translated: dict[str, dict],
-                keywords: list[str]) -> None:
+                keywords: list[str], replace: bool = True) -> None:
+    """把这一天的简报写进 digest。
+
+    replace=False 用于**分类抓取**（--category）：只增改本轮抓到的条目，
+    不删当天其它类。replace=True 也**不允许空 groups**——空结果删整天等于丢数据。
+    """
+    if not groups:
+        log("[digest] 本轮没有条目，保留当天已有数据不覆盖")
+        return
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DATA_DIR / "intel.db")
     try:
         conn.execute("""CREATE TABLE IF NOT EXISTS digest(
             day TEXT, cid TEXT, score REAL, payload TEXT, PRIMARY KEY(day, cid))""")
-        conn.execute("DELETE FROM digest WHERE day=?", (day,))
+        if replace:
+            conn.execute("DELETE FROM digest WHERE day=?", (day,))
         rows = []
         for group in groups:
             group = sorted(group, key=lambda x: (-x["tier"], -x["ts"]))
@@ -1541,7 +1567,7 @@ def run(args: argparse.Namespace) -> int:
     html_path.write_text(render_html(day, groups, cfg, tr_note, health, kw_alerts), encoding="utf-8")
     md_path.write_text(render_md(day, groups, cfg, tr_note, health, kw_alerts), encoding="utf-8")
     save_db([i for g in groups for i in g])
-    save_digest(day, groups, tr_map, keywords)
+    save_digest(day, groups, tr_map, keywords, replace=not category)
     if target:
         # 补一个已经归档的日子，补完你得能看见——顺手取消归档（表可能还没建，容错）
         try:
@@ -1561,12 +1587,16 @@ def run(args: argparse.Namespace) -> int:
         tr_note += flag
         judge_note += flag
 
-    if target:
-        write_backfill_note(day, groups, tr_note, health, keywords, judge_note,
-                            skipped_old=skipped_old, skipped_sources=skipped_sources)
-    else:
-        write_last_run(day, groups, tr_note, health, keywords, judge_note,
-                       skipped_old=skipped_old, category=category)
+    try:
+        if target:
+            write_backfill_note(day, groups, tr_note, health, keywords, judge_note,
+                                skipped_old=skipped_old, skipped_sources=skipped_sources)
+        else:
+            write_last_run(day, groups, tr_note, health, keywords, judge_note,
+                           skipped_old=skipped_old, category=category)
+    except OSError as exc:
+        # 简报与 digest 都已经写好了，这里失败只是"状态文件没更新"，不该报抓取失败
+        log(f"[run] 写状态文件失败（数据已保存）：{type(exc).__name__}: {exc}")
 
     print(f"已生成：{html_path}")
     print(f"已生成：{md_path}")

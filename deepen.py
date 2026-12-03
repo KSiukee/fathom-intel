@@ -21,6 +21,10 @@ DEEPEN_DIR = DATA / "deepen"
 
 
 def load_item(cid: str) -> dict | None:
+    import intel
+    cid = intel.safe_cid(cid)
+    if not cid:
+        return None
     conn = sqlite3.connect(DATA / "intel.db")
     try:
         row = conn.execute(
@@ -100,6 +104,10 @@ def build_brief(item: dict, sources: list[dict], cfg: dict) -> dict:
 
 
 def deepen(cid: str) -> dict:
+    import intel
+    cid = intel.safe_cid(cid)
+    if not cid:
+        return {"error": "cid 不合法"}
     cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
     item = load_item(cid)
     if not item:
@@ -114,6 +122,10 @@ def deepen(cid: str) -> dict:
 
 
 def cached(cid: str) -> dict | None:
+    import intel
+    cid = intel.safe_cid(cid)
+    if not cid:
+        return None
     path = DEEPEN_DIR / f"{cid}.json"
     if not path.exists():
         return None

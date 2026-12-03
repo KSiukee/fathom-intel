@@ -199,7 +199,11 @@ def detect_models(api_key: str = "", base_url: str = "") -> dict:
     base = (base_url or "").strip()
     if (not key) or key.startswith("****"):
         cfg_key, cfg_base = intel.load_search_key(cfg)
-        key = cfg_key if (not key or key.startswith("****")) else key
+        # 只有"用配置里的端点"才允许回退到配置里的 key。
+        # 否则调用者随便给个 base_url 就能把真 key 发送到任意主机。
+        same_endpoint = (not base) or (base.rstrip("/") == (cfg_base or "").rstrip("/"))
+        if same_endpoint and (not key or key.startswith("****")):
+            key = cfg_key
         base = base or cfg_base
     base = (base or "https://api.deepseek.com").rstrip("/")
     if not base.endswith("/v1"):
@@ -244,6 +248,18 @@ def public_settings() -> dict:
     if moss.get("api_key"):
         moss["api_key"] = "****"
     cfg["moss"] = moss
+    # 这两处也会被 load_search_key / judge 当真 key 用，之前漏掩了
+    srch = dict(cfg.get("search") or {})
+    if srch.get("api_key"):
+        srch["api_key"] = "****"
+    cfg["search"] = srch
+    judge = dict(cfg.get("judge") or {})
+    jllm = dict(judge.get("llm") or {})
+    if jllm.get("api_key"):
+        jllm["api_key"] = "****"
+    if jllm:
+        judge["llm"] = jllm
+    cfg["judge"] = judge
     arc = dict(cfg.get("archive") or {})
     cfg["archive"] = arc
     cfg["archive"]["cutoff"] = auto_archive_cutoff(cfg)
@@ -367,6 +383,10 @@ ASK_DIR = DATA / "ask"
 
 
 def ask_history(cid: str) -> list[dict]:
+    import intel
+    cid = intel.safe_cid(cid)
+    if not cid:
+        return []
     path = ASK_DIR / f"{cid}.json"
     try:
         return json.loads(path.read_text(encoding="utf-8")).get("history", [])
@@ -969,7 +989,31 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_error(404)
 
+    def _post_ok(self) -> bool:
+        """只接受本页发出的 JSON 请求。
+
+        为什么卡这么死：浏览器对 `text/plain` 表单不做预检，服务端原来也不看
+        Content-Type / Origin / Host，于是任意网页都能把合法 JSON 塞进本机 5360，
+        改 base_url 把 key 送走、purge 删数据、taskkill 杀本地模型。
+        三道一起看：Content-Type 必须是 JSON（表单做不到）、Origin 必须是本页、
+        Host 必须是本机名（挡 DNS rebinding 把"读不到"变成"同源读得到"）。
+        """
+        ct = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ct != "application/json":
+            return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and origin not in (f"http://127.0.0.1:{PORT}",
+                                     f"http://localhost:{PORT}"):
+            return False
+        host = (self.headers.get("Host") or "").strip().split(":")[0].lower()
+        if host and host not in ("127.0.0.1", "localhost"):
+            return False
+        return True
+
     def do_POST(self) -> None:
+        if not self._post_ok():
+            self.send_json({"ok": False, "error": "拒绝跨站请求"}, 403)
+            return
         if self.path == "/api/deepen":
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length else b"{}"
@@ -986,7 +1030,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/ask/clear":
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length else b"{}"
-            cid = str(json.loads(body.decode("utf-8") or "{}").get("cid", ""))
+            import intel
+            cid = intel.safe_cid(json.loads(body.decode("utf-8") or "{}").get("cid", ""))
             if cid:
                 try:
                     (ASK_DIR / f"{cid}.json").unlink()

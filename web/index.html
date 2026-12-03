@@ -605,7 +605,7 @@ function renderHealth() {
     const bad = /失败|未知/.test(h.state);
     const el = document.createElement("div");
     el.className = "health" + (bad ? " bad" : "");
-    el.innerHTML = `<span><i></i>${h.name}</span><span>${h.state}</span>`;
+    el.innerHTML = `<span><i></i>${esc(h.name)}</span><span>${esc(h.state)}</span>`;
     box.appendChild(el);
   });
 }
@@ -624,7 +624,7 @@ function renderStats() {
   const ol = $("#openLedger");
   if (ol) ol.onclick = (e) => { e.preventDefault(); openLedger(); };
   const kws = (lr.keywords || []).slice(0, 12);
-  $("#kw").innerHTML = kws.map((k) => `<span>${k}</span>`).join("");
+  $("#kw").innerHTML = kws.map((k) => `<span>${esc(k)}</span>`).join("");
 }
 
 function renderList() {
@@ -765,7 +765,7 @@ function renderBrief(d) {
     ? `<h4>${title}</h4><ul>${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
   const sources = (d.sources || []).map((s, i) => {
     const n = i + 1;
-    return `<div class="src">[${n}] <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></div>`;
+    return `<div class="src">[${n}] <a href="${esc(safeHref(s.url))}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></div>`;
   }).join("");
   drawerBody.innerHTML = `
     <div class="brief">${esc(d.summary || "")}</div>
@@ -782,7 +782,7 @@ function renderHistory(history) {
   (history || []).forEach((h) => {
     const box = document.createElement("div");
     box.className = "qa";
-    const cites = (h.sources || []).map((s, i) => `<div class="src">[${i + 1}] <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></div>`).join("");
+    const cites = (h.sources || []).map((s, i) => `<div class="src">[${i + 1}] <a href="${esc(safeHref(s.url))}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></div>`).join("");
     box.innerHTML = `<div class="q">问：${esc(h.q)}</div><div class="a"><div style="white-space:pre-wrap">${esc(h.a)}</div>${cites ? `<div class="muted" style="margin-top:6px">来源</div>${cites}` : ""}</div>`;
     drawerBody.appendChild(box);
   });
@@ -1257,7 +1257,7 @@ $("#saveSrc").onclick = async () => {
 };
 $("#stopModel").onclick = async () => {
   $("#setMsg").textContent = "正在停止…";
-  const r = await (await fetch("/api/model/stop", { method: "POST" })).json();
+  const r = await (await fetch("/api/model/stop", { method: "POST", headers: { "Content-Type": "application/json" } })).json();
   $("#setMsg").textContent = r.ok ? "已停止本地模型" : "停止失败";
   toast(r.ok ? "已停止 llama-server" : "停止失败");
 };
@@ -1387,7 +1387,7 @@ async function askArticle() {
   const a = box.querySelector(".a");
   a.classList.remove("muted");
   if (r.ok) {
-    const cites = (r.sources || []).map((s, i) => `<div class="src">[${i + 1}] <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></div>`).join("");
+    const cites = (r.sources || []).map((s, i) => `<div class="src">[${i + 1}] <a href="${esc(safeHref(s.url))}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></div>`).join("");
     a.innerHTML = `<div style="white-space:pre-wrap">${esc(r.answer)}</div>` +
       (cites ? `<div class="muted" style="margin-top:8px">来源 · ${r.took}s</div>${cites}` : "");
   } else {
@@ -1711,7 +1711,7 @@ async function maybeOnboarding() {
 }
 async function dismissOnboarding() {
   $("#onboardModal").classList.remove("on");
-  try { await fetch("/api/onboarding", { method: "POST" }); } catch (e) { /* 忽略 */ }
+  try { await fetch("/api/onboarding", { method: "POST", headers: { "Content-Type": "application/json" } }); } catch (e) { /* 忽略 */ }
 }
 $("#obStart").onclick = dismissOnboarding;
 $("#obSettings").onclick = async () => { await dismissOnboarding(); $("#openSettings").click(); };

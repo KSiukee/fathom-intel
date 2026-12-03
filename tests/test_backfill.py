@@ -27,6 +27,15 @@ def ck(name, cond, detail=""):
         FAIL.append(name)
 
 
+print("[0.2] cid 白名单（不校验 = 任意文件删除/读取）")
+for bad in ("../../config", "../../../etc/passwd", "..\\..\\config",
+            "C:\\Windows\\win.ini", "", "zzzz", "0123456789AB"):
+    ck(f"拦 {bad!r}", intel.safe_cid(bad) == "", intel.safe_cid(bad))
+ck("放行正常 cid", intel.safe_cid("765d53296388") == "765d53296388")
+import deepen as _dv
+ck("deepen.cached 穿越返回 None", _dv.cached("../../config") is None)
+ck("deepen.load_item 穿越返回 None", _dv.load_item("../../config") is None)
+
 print("[0.4] 抓取体积上限（无限流 feed 会把进程读爆）")
 class _Big:
     def __init__(self, n): self.n = n
