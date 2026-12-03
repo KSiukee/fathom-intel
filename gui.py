@@ -164,13 +164,23 @@ def public_settings() -> dict:
             key = ""
     ds["api_key"] = ("****" + key[-4:]) if len(key) > 8 else ("****" if key else "")
     cfg["deepseek"] = ds
+    # 前端只用 translate 的 batch，不需要 base_url/api_key；顺手掩掉（原来 sk-local 是明文，
+    # 但用户把 translate 指向云端时就会变成真 key）。
+    tr = dict(cfg.get("translate", {}))
+    if tr.get("api_key"):
+        tr["api_key"] = "****"
+    cfg["translate"] = tr
+    moss = dict(cfg.get("moss") or {})
+    if moss.get("api_key"):
+        moss["api_key"] = "****"
+    cfg["moss"] = moss
     cfg["_local_alive"] = local_alive()
     return cfg
 
 
 def merge_settings(body: dict) -> dict:
     cfg = load_config()
-    for section in ("deepseek", "local_model", "judge", "online_llm", "dedupe"):
+    for section in ("deepseek", "local_model", "judge", "online_llm", "dedupe", "moss"):
         incoming = body.get(section)
         if not isinstance(incoming, dict):
             continue
@@ -179,6 +189,17 @@ def merge_settings(body: dict) -> dict:
             if k == "api_key" and (not v or str(v).startswith("****")):
                 continue  # 掩码/空 = 不改
             cur[k] = v
+    # 批次：judge/translate 的 batch 单独收，夹在 0~200（0 = 全部一次）。
+    # judge 上面那轮已原样写进过，这里统一覆盖成校验后的值。
+    for section in ("judge", "translate"):
+        incoming = body.get(section)
+        if not isinstance(incoming, dict) or "batch" not in incoming:
+            continue
+        try:
+            val = int(incoming["batch"])
+        except (TypeError, ValueError):
+            continue
+        cfg.setdefault(section, {})["batch"] = max(0, min(200, val))
     save_config(cfg)
     # 本地端点变了就同步翻译端点端口
     lm = cfg.get("local_model", {})
@@ -704,6 +725,25 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_json(deepen_get(cid))
             return
+        if parsed.path.startswith("/api/audio/"):
+            import tts as _tts
+            name = urllib.parse.unquote(parsed.path[len("/api/audio/"):])
+            path = _tts.audio_file(name)
+            if not path:
+                self.send_error(404)
+                return
+            raw = path.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Cache-Control", "public, max-age=604800")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if parsed.path == "/api/tts/voices":
+            import tts as _tts
+            self.send_json(_tts.voices(load_config()))
+            return
         self.send_error(404)
 
     def do_POST(self) -> None:
@@ -851,6 +891,41 @@ class Handler(BaseHTTPRequestHandler):
             if not STATE["running"]:
                 threading.Thread(target=run_pipeline, args=(category,), daemon=True).start()
             self.send_json({"ok": True, "running": True, "category": category})
+            return
+        if self.path in ("/api/tts/item", "/api/tts/day"):
+            import tts as _tts
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b"{}"
+            try:
+                payload = json.loads(body.decode("utf-8") or "{}")
+            except ValueError:
+                payload = {}
+            force = bool(payload.get("force"))
+            cfg = load_config()
+            if self.path == "/api/tts/item":
+                cid = str(payload.get("cid", ""))
+                if not cid:
+                    self.send_json({"ok": False, "error": "缺 cid"}, 400)
+                    return
+                import deepen as dv
+                item = dv.load_item(cid)
+                if not item:
+                    self.send_json({"ok": False, "error": "找不到这条资讯"}, 404)
+                    return
+                out = _tts.speak(cfg, cid, _tts.script_for_item(item), force=force)
+                out["title"] = item.get("title_zh") or item.get("title") or ""
+            else:
+                day = str(payload.get("day", ""))
+                data = digest(day or None)
+                clusters = data.get("clusters") or []
+                if not clusters:
+                    self.send_json({"ok": False, "error": "这天没有条目"}, 404)
+                    return
+                limit = int(payload.get("limit") or (cfg.get("moss") or {}).get("day_count") or 6)
+                script = _tts.script_for_day(clusters, data.get("day") or "", limit)
+                out = _tts.speak(cfg, "day-" + (data.get("day") or "today"), script, force=force)
+                out["title"] = f"{data.get('day') or ''} 今日播报（{min(limit, len(clusters))} 条）"
+            self.send_json(out)
             return
         self.send_error(404)
 

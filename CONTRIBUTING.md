@@ -17,10 +17,14 @@
 ## 提交前自检
 
 ```powershell
-python -m py_compile intel.py gui.py deepen.py version.py
-python intel.py --no-judge --no-translate   # 能不依赖模型跑通抓取/渲染
+python -m py_compile intel.py gui.py deepen.py tts.py version.py
+python intel.py --selftest                    # 聚类/打分/渲染/解析/行对账
+python tests/test_batch.py                    # 判/译批处理回归（离线，退出码 0 = 全过）
+python tests/test_tts.py                      # 语音播报：稿件/缓存/截断/防穿越（离线）
+python intel.py --no-judge --no-translate     # 能不依赖模型跑通抓取/渲染
 ```
 
+- `tests/` 里的用例**不联网、不碰真库**（模型与端点全打桩、`data/` 指临时目录），改完判/译相关逻辑必须跑。
 - 不要提交 `config.json`、`data/`、`out/`、`docs/`、`.codex/`、`AGENTS.md`。
 - 不要提交 API key、本机绝对路径、个人截图。
 - 改动涉及界面时，附一张截图。

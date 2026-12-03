@@ -1,0 +1,281 @@
+# -*- coding: utf-8 -*-
+"""判/译批处理：按 i 对账 + JSONL + 可配批次 —— 离线回归自检。
+
+跑法：`python tests/test_batch.py`（退出码 0 = 全过）
+不联网、不碰真库：_post_chat / online_endpoint 全打桩，DATA_DIR 指临时目录。
+
+守的是什么（#16 那次的病根）：
+判和译原来都**按返回顺序对位**，`i` 字段发出去了却从没读回来。6 条一批时看不出来，
+78 条一批时只要模型漏一条或换个顺序，它之后全部错位——`credible`/`why` 安到别的
+文章头上，而且缺口补漏抓不到（索引都被填满了），是**静默数据污染**。
+"""
+import json
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent       # tests/ 的上一层 = 项目根
+sys.path.insert(0, str(ROOT))
+import intel  # noqa: E402
+
+# 前几个用例会把这两个全局换成桩且不还原，最后一个用例要真身
+ORIG_ONLINE_ENDPOINT = intel.online_endpoint
+ORIG_POST_CHAT = intel._post_chat
+
+FAIL = []
+
+
+def ck(name, cond, detail=""):
+    if cond:
+        print(f"  OK   {name}")
+    else:
+        FAIL.append(name)
+        print(f"  FAIL {name}  {detail}")
+
+
+def input_rows(prompt: str) -> list[dict]:
+    """把 prompt 里发出去的输入行抽回来。"""
+    rows = []
+    for line in prompt.splitlines():
+        s = line.strip()
+        if s.startswith('{"i"'):
+            try:
+                rows.append(json.loads(s))
+            except ValueError:
+                pass
+    return rows
+
+
+def mk_item(n: int) -> dict:
+    return {"cid": f"c{n}", "url": f"http://example.test/{n}",
+            "title": f"T{n}", "title_zh": "", "summary": f"S{n}",
+            "source": "src", "tier": 1, "lang": "en",
+            "published": "2026-12-03T00:00:00+00:00",
+            "ts": time.time() - 3600 * n, "score": 1.0, "keywords": [],
+            "image": "", "links": []}
+
+
+def judge_row(it: dict) -> str:
+    """身份取自 title（T7 → W7），与批内 i 无关——这样才能验出"按 i 还是按位置"。"""
+    return json.dumps({"i": it["i"], "fresh": 5, "credible": 4, "news": 1,
+                       "why": "W" + it["title"][1:]}, ensure_ascii=False)
+
+
+def base_cfg(batch=6):
+    return {"keywords": [],
+            "judge": {"enabled": True, "min_fresh": 1, "min_credible": 1,
+                      "drop_non_news": False, "batch": batch},
+            "translate": {"base_url": "http://stub/v1", "model": "local",
+                          "no_think": True}}
+
+
+def no_cloud(_cfg, **_kw):
+    return None
+
+
+# ---------------------------------------------------------------- 1 parse_rows
+def t_parse():
+    print("[1] parse_rows 各种输出形状")
+    r = intel.parse_rows('{"i":0,"fresh":5}\n{"i":1,"fresh":3}\n')
+    ck("JSONL 两行", len(r) == 2 and r[1]["i"] == 1, r)
+    r = intel.parse_rows('[{"i":0,"t":"a"},{"i":1,"t":"b"}]')
+    ck("单行 JSON 数组", [x["i"] for x in r] == [0, 1], r)
+    r = intel.parse_rows('{"items":[{"i":0},{"i":1},{"i":2}]}')
+    ck("items 包裹要拆开", len(r) == 3, r)
+    r = intel.parse_rows('```json\n{"i":0,"fresh":4}\n{"i":1,"fresh":2}\n```')
+    ck("代码围栏", len(r) == 2, r)
+    r = intel.parse_rows('好的：\n{"i":0,"fresh":5}\n这不是JSON\n{"i":1,"fresh":3}\n希望有帮助')
+    ck("混坏行只丢一行", len(r) == 2, r)
+    r = intel.parse_rows(json.dumps([{"i": 0}, {"i": 1}], indent=2))
+    ck("多行美化数组", len(r) == 2, r)
+    ck("空输入", intel.parse_rows("") == [])
+    ck("纯废话", intel.parse_rows("抱歉我做不到") == [])
+
+
+# ---------------------------------------------------------------- 2 batch_size
+def t_batch():
+    print("[2] batch_size")
+    ck("缺省=默认", intel.batch_size(None, 6, 78) == 6)
+    ck("0=全部一次", intel.batch_size(0, 6, 78) == 78)
+    ck("负数=全部", intel.batch_size(-1, 6, 78) == 78)
+    ck("超过总数", intel.batch_size(999, 6, 78) == 78)
+    ck("正常", intel.batch_size(20, 6, 78) == 20)
+    ck("非法字符串=默认", intel.batch_size("x", 4, 10) == 4)
+
+
+# ---------------------------------------------------------------- 3 顺序错乱
+def t_judge_reversed():
+    print("[3] judge：模型反序返回，值必须各归各位")
+    intel.DATA_DIR = Path(tempfile.mkdtemp(prefix="fathom_t3_"))
+    intel.online_endpoint = no_cloud
+    groups = [[mk_item(n)] for n in range(12)]
+
+    def stub(messages, tr, **kw):
+        items = input_rows(messages[0]["content"])
+        return "\n".join(judge_row(it) for it in reversed(items))
+
+    intel._post_chat = stub
+    kept, note = intel.judge_clusters(groups, base_cfg(batch=6))
+    ck("12 组全留", len(kept) == 12, len(kept))
+    wrong = [g[0]["cid"] for g in kept if g[0]["why"] != "W" + g[0]["cid"][1:]]
+    ck("why 与 cid 一一对应（反序也不许错位）", not wrong, wrong)
+    print(f"       note: {note}")
+
+
+# ---------------------------------------------------------------- 4 中间缺一条
+def t_judge_missing():
+    print("[4] judge：中间缺一条，后面不许整体错位")
+    intel.DATA_DIR = Path(tempfile.mkdtemp(prefix="fathom_t4_"))
+    intel.online_endpoint = no_cloud
+    groups = [[mk_item(n)] for n in range(12)]
+    calls = {"sizes": []}
+
+    def stub(messages, tr, **kw):
+        items = input_rows(messages[0]["content"])
+        calls["sizes"].append(len(items))
+        return "\n".join(judge_row(it) for it in items
+                         if not (it["title"] == "T5" and len(items) > 1))
+
+    intel._post_chat = stub
+    kept, note = intel.judge_clusters(groups, base_cfg(batch=6))
+    by_cid = {g[0]["cid"]: g[0]["why"] for g in kept}
+    ck("12 组全留", len(kept) == 12, len(kept))
+    bad = [c for c, w in by_cid.items() if w != "W" + c[1:]]
+    ck("缺一条后其余全部正确（旧版会整体错位）", not bad, bad)
+    ck("c5 通过单条补漏补齐", by_cid.get("c5") == "W5", by_cid.get("c5"))
+    ck("补漏是额外一次单条调用", calls["sizes"].count(1) == 1, calls["sizes"])
+    print(f"       批次尺寸: {calls['sizes']}；note: {note}")
+
+
+# ---------------------------------------------------------------- 5 云端回退
+def t_judge_fallback():
+    print("[5] 坑#1：本地没解出 → 必须回退云端，不许静默空")
+    intel.DATA_DIR = Path(tempfile.mkdtemp(prefix="fathom_t5_"))
+    groups = [[mk_item(n)] for n in range(4)]
+    intel.online_endpoint = lambda cfg, **kw: {"base_url": "http://stub/v1",
+                                               "model": "online", "no_think": False}
+
+    def stub(messages, tr, **kw):
+        if tr.get("model") == "local":
+            return ""                              # 本地模型没起
+        return "\n".join(judge_row(it) for it in input_rows(messages[0]["content"]))
+
+    intel._post_chat = stub
+    kept, note = intel.judge_clusters(groups, base_cfg(batch=6))
+    ck("云端补齐", len(kept) == 4, len(kept))
+    ck("全部有判读", all(g[0].get("why") for g in kept))
+    ck("note 里记了云端批数", "云端" in note, note)
+
+
+# ---------------------------------------------------------------- 6 递归拆分
+def t_judge_split():
+    print("[6] judge：大批次整批解不出 → 对半拆，逐级兜底")
+    intel.DATA_DIR = Path(tempfile.mkdtemp(prefix="fathom_t6_"))
+    intel.online_endpoint = no_cloud
+    groups = [[mk_item(n)] for n in range(20)]
+    calls = {"sizes": []}
+
+    def stub(messages, tr, **kw):
+        items = input_rows(messages[0]["content"])
+        calls["sizes"].append(len(items))
+        if len(items) >= 14:                       # 整批（20）解不出，半批（10）能解
+            return "抱歉，我无法完成"
+        return "\n".join(judge_row(it) for it in items)
+
+    intel._post_chat = stub
+    kept, _ = intel.judge_clusters(groups, base_cfg(batch=0))
+    ck("拆分后全补齐", len(kept) == 20, len(kept))
+    ck("先试 20，再拆 10+10", calls["sizes"] == [20, 10, 10], calls["sizes"])
+
+
+# ---------------------------------------------------------------- 7 小批次不放大
+def t_judge_no_explosion():
+    print("[7] 小批次整体不可用时不放大调用数（只走单条补漏，最多 +N）")
+    intel.DATA_DIR = Path(tempfile.mkdtemp(prefix="fathom_t7_"))
+    intel.online_endpoint = no_cloud
+    groups = [[mk_item(n)] for n in range(6)]
+    calls = {"n": 0}
+
+    def stub(messages, tr, **kw):
+        calls["n"] += 1
+        return "抱歉，我无法完成"                    # 全坏
+
+    intel._post_chat = stub
+    kept, note = intel.judge_clusters(groups, base_cfg(batch=0))
+    ck("模型全坏也不崩，组原样保留", len(kept) == 6, len(kept))
+    ck("调用数有界（1 大批 + ≤6 补漏）", calls["n"] <= 7, calls["n"])
+    ck("note 如实反映 0 判", "已判 0/6" in note, note)
+
+
+# ---------------------------------------------------------------- 8 translate
+def t_translate():
+    print("[8] translate：batch=0 一次发完 + 反序对账 + 缺口补漏")
+    calls = {"sizes": []}
+    pairs = [(f"T{i}", f"S{i}") for i in range(10)]
+
+    def stub(messages, tr, **kw):
+        items = input_rows(messages[0]["content"])
+        calls["sizes"].append(len(items))
+        out = []
+        for it in reversed(items):
+            if it["t"] == "T7" and len(items) > 1:   # 故意漏 7 号
+                continue
+            out.append(json.dumps({"i": it["i"], "t": "译" + it["t"],
+                                   "s": "译" + it["s"]}, ensure_ascii=False))
+        return "\n".join(out)
+
+    intel._post_chat = stub
+    tr = {"base_url": "http://stub/v1", "model": "local", "no_think": True, "batch": 0}
+    got = intel.translate_texts(pairs, tr)
+    ck("10 条全译", len(got) == 10, len(got))
+    ck("首调一次发完 10 条", calls["sizes"][0] == 10, calls["sizes"])
+    bad = [i for i in range(10) if got.get(i, {}).get("t") != f"译T{i}"]
+    ck("反序也不许错位", not bad, bad)
+    ck("漏的 7 号被单条补回", got.get(7, {}).get("t") == "译T7", got.get(7))
+
+    calls["sizes"] = []
+    got2 = intel.translate_texts(pairs, dict(tr, batch=4))
+    ck("batch=4 也全译", len(got2) == 10, len(got2))
+    ck("batch=4 是 4+4+2，外加 1 次补漏", calls["sizes"] == [4, 4, 2, 1], calls["sizes"])
+
+    calls["sizes"] = []
+    got3 = intel.translate_texts(pairs, dict(tr, batch=None))
+    ck("batch 缺省=4（行为与改动前一致）", calls["sizes"][:2] == [4, 4], calls["sizes"])
+    ck("缺省也全译", len(got3) == 10, len(got3))
+
+
+# ---------------------------------------------------------------- 9 关思考路由
+def t_thinking():
+    print("[9] 关思考路由（deepseek-flash 是推理模型，思考 token 吃 max_tokens）")
+    intel.online_endpoint = ORIG_ONLINE_ENDPOINT      # 换回真身（前面用例留了桩）
+    ck("官方 host 认得出", intel.is_deepseek("https://api.deepseek.com/v1"))
+    ck("模型名也认得出", intel.is_deepseek("http://127.0.0.1:8099/v1", "deepseek-flash"))
+    ck("本地 llama 不误判", not intel.is_deepseek("http://127.0.0.1:8099/v1", "local"))
+    ck("MOSS 端点不误判", not intel.is_deepseek("https://api.mosi.cn/v1", "moss-live-1.0"))
+    orig = intel.load_search_key
+    intel.load_search_key = lambda cfg: ("k", "https://api.deepseek.com")
+    try:
+        ep = intel.online_endpoint({}, think=False)
+        ck("think=False → no_think=True", bool(ep) and ep["no_think"] is True, ep)
+        ep2 = intel.online_endpoint({})
+        ck("默认仍开思考（深挖/问答要）", bool(ep2) and ep2["no_think"] is False, ep2)
+    finally:
+        intel.load_search_key = orig
+
+
+def main():
+    for fn in (t_parse, t_batch, t_judge_reversed, t_judge_missing,
+               t_judge_fallback, t_judge_split, t_judge_no_explosion,
+               t_translate, t_thinking):
+        fn()
+    print()
+    if FAIL:
+        print(f"FAILED {len(FAIL)}: {FAIL}")
+        return 1
+    print("ALL PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

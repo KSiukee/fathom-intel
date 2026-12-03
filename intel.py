@@ -42,6 +42,15 @@ ROOT = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
         else Path(__file__).resolve().parent)
 OUT_DIR = ROOT / "out"
 DATA_DIR = ROOT / "data"
+
+# 云端调用累计用量（本地 llama-server 通常不回 usage，那就只记 calls）。
+# 每轮跑完读它就知道这一轮花了多少 token；跑前先 reset_usage()。
+USAGE = {"calls": 0, "prompt": 0, "completion": 0, "total": 0, "cached": 0}
+
+
+def reset_usage() -> None:
+    for k in USAGE:
+        USAGE[k] = 0
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) applewebkit/537.36 intel-desk/0.1"
 ATOM = "{http://www.w3.org/2005/Atom}"
 TIER_NAME = {1: "一手", 2: "可信媒体", 3: "社区线索"}
@@ -403,81 +412,75 @@ def keyword_hits(item: dict, keywords: list[str]) -> list[str]:
 # ---------------------------------------------------------------- 翻译
 
 def translate_texts(pairs: list[tuple[str, str]], tr: dict) -> dict[int, dict]:
-    """pairs: [(title, summary)] → {index: {"t": ..., "s": ...}}；失败的分批 + 单条补漏。"""
-    base = (tr.get("base_url") or "").rstrip("/")
-    if not base:
+    """pairs: [(title, summary)] → {index: {"t": ..., "s": ...}}。
+
+    按回包里的 i 对位（不再靠返回顺序猜），缺口单条补漏，整批解不出时对半拆。
+    批次大小由 tr.batch 控制（0 = 全部一次发）；坏行只丢那一行。
+    """
+    if not (tr.get("base_url") or "").strip():
         return {}
-    model = tr.get("model") or "local"
     timeout = float(tr.get("timeout", 180))
     result: dict[int, dict] = {}
 
-    def one_chunk(start: int, chunk: list[tuple[str, str]]) -> list[dict] | None:
-        payload_items = [{"i": start + k, "t": t, "s": s} for k, (t, s) in enumerate(chunk)]
+    def one_batch(chunk: list[tuple[str, str]]) -> list[dict]:
+        rows = [{"i": k, "t": t, "s": s} for k, (t, s) in enumerate(chunk)]
         prompt = (
-            "你是翻译。把下面 JSON 里的 t（标题）和 s（摘要）翻译成自然、简洁的简体中文。"
+            "你是翻译。把下面每行 JSON 的 t（标题）和 s（摘要）翻译成自然、简洁的简体中文。"
             "专有名词、产品名、模型名保留英文；agent 译作“智能体”，harness 保留英文，"
-            "traces 译作“轨迹”；不要解释、不要补充原文没有的信息。"
-            "只输出 JSON，格式：{\"items\":[{\"i\":0,\"t\":\"...\",\"s\":\"...\"}]}\n\n"
-            + json.dumps({"items": payload_items}, ensure_ascii=False)
+            "traces 译作“轨迹”；不要解释、不要补充原文没有的信息。\n"
+            "输入（每行一个 JSON 对象）：\n"
+            + "\n".join(json.dumps(r, ensure_ascii=False) for r in rows)
+            + "\n\n只输出同样格式的 JSONL：每行一个 JSON 对象，字段 i/t/s，"
+              "条数与输入一致、不许省略，不要数组、不要代码块、不要解释。"
         )
-        payload = {
-            "model": model,
-            "temperature": 0.2,
-            "messages": [{"role": "user", "content": prompt}],
-            "response_format": {"type": "json_object"},
-        }
-        if tr.get("no_think"):
-            payload["chat_template_kwargs"] = {"enable_thinking": False}
-        body = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            base + "/chat/completions",
-            data=body,
-            headers={"Content-Type": "application/json",
-                     "Authorization": "Bearer " + (tr.get("api_key") or "sk-local"),
-                     "User-Agent": UA},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8", "replace"))
-            text = data["choices"][0]["message"]["content"]
-            text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
-            try:
-                parsed = json.loads(text)
-            except ValueError:
-                parsed = {}
-                brace = text.find("{")
-                if brace >= 0:
-                    try:
-                        parsed, _ = json.JSONDecoder().raw_decode(text[brace:])
-                    except ValueError:
-                        parsed = {}
-            rows = parsed.get("items", []) if isinstance(parsed, dict) else []
-            if not rows:
-                log(f"[translate] 空批次（start={start}）")
-            return rows
-        except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError) as exc:
-            log(f"[translate] 跳过一批（{type(exc).__name__}: {exc}）")
-            return None
+        text = _post_chat([{"role": "user", "content": prompt}], tr,
+                          temperature=0.2, timeout=timeout,
+                          max_tokens=min(8000, max(1200, 300 + 240 * len(chunk))))
+        if not text:
+            log(f"[translate] 空回复（{len(chunk)} 条）")
+            return []
+        return parse_rows(text)
 
-    for start in range(0, len(pairs), 4):
-        rows = one_chunk(start, pairs[start:start + 4])
-        if not rows:
-            continue
-        for k, row in enumerate(rows[:4]):
-            result[start + k] = {"t": str(row.get("t") or "").strip(),
-                                 "s": str(row.get("s") or "").strip()}
+    def fill(start: int, chunk: list[tuple[str, str]], rows: list[dict]) -> int:
+        filled = 0
+        for row in rows:
+            try:
+                k = int(row.get("i"))
+            except (TypeError, ValueError):
+                continue
+            if not 0 <= k < len(chunk):
+                continue
+            idx = start + k
+            if idx in result:
+                continue
+            t = str(row.get("t") or "").strip()
+            if not t:
+                continue
+            result[idx] = {"t": t, "s": str(row.get("s") or "").strip()}
+            filled += 1
+        return filled
+
+    def run(start: int, chunk: list[tuple[str, str]]) -> None:
+        if fill(start, chunk, one_batch(chunk)) == 0 and len(chunk) > 12:
+            mid = len(chunk) // 2          # 只有大批次才拆；小批次交给单条补漏
+            run(start, chunk[:mid])
+            run(start + mid, chunk[mid:])
+
+    step = batch_size(tr.get("batch"), 4, len(pairs))
+    for start in range(0, len(pairs), step):
+        run(start, pairs[start:start + step])
     # 缺口单条补漏（最多补 24 条，避免偶发格式问题拖长整轮）
     missing = [i for i in range(len(pairs)) if i not in result][:24]
     for idx in missing:
-        rows = one_chunk(idx, [pairs[idx]])
-        if rows:
-            result[idx] = {"t": str(rows[0].get("t") or "").strip(),
-                           "s": str(rows[0].get("s") or "").strip()}
+        fill(idx, [pairs[idx]], one_batch([pairs[idx]]))
     return result
 
 
-def online_endpoint(cfg: dict) -> dict | None:
-    """DeepSeek 在线端点（有 key 才返回）。"""
+def online_endpoint(cfg: dict, think: bool = True) -> dict | None:
+    """DeepSeek 在线端点（有 key 才返回）。
+
+    think=False：明确要求关思考（判别/翻译这类抽取任务必须关——见 _post_chat 注释）。
+    """
     ds = cfg.get("deepseek", {})
     key, base = load_search_key(cfg)
     if not key:
@@ -486,7 +489,7 @@ def online_endpoint(cfg: dict) -> dict | None:
     if not base.endswith("/v1"):
         base += "/v1"
     return {"base_url": base, "model": ds.get("model") or "deepseek-flash",
-            "api_key": key, "timeout": 120, "no_think": False}
+            "api_key": key, "timeout": 120, "no_think": not think}
 
 
 def llm_json(prompt: str, tr: dict, timeout: float = 300,
@@ -583,6 +586,137 @@ def llm_text(prompt: str, tr: dict, max_tokens: int = 1600, timeout: float = 300
         return ""
 
 
+def is_deepseek(base_url: str, model: str | None = None) -> bool:
+    """判断这个端点是不是 DeepSeek 官方（决定用哪套关思考参数）。"""
+    host = (urllib.parse.urlparse(base_url or "").hostname or "").lower()
+    return "deepseek" in host or str(model or "").startswith("deepseek")
+
+
+def _post_chat(messages: list[dict], tr: dict, temperature: float = 0.2,
+               max_tokens: int = 2500, timeout: float = 300) -> str:
+    """发一次 chat/completions，返回正文。失败返回空串，由调用方决定怎么回退。
+
+    故意不带 response_format=json_object：JSONL 多行不是合法 JSON 对象，开了会被拒或被包一层。
+    顺带把服务端回的 usage 累进 USAGE（云端才给；本地通常没有），用于算一轮的真实 token 账。
+    """
+    base = (tr.get("base_url") or "").rstrip("/")
+    if not base:
+        return ""
+    payload = {"model": tr.get("model") or "local", "temperature": temperature,
+               "max_tokens": max_tokens, "messages": messages}
+    if tr.get("no_think"):
+        if is_deepseek(base, tr.get("model")):
+            # DeepSeek 的 flash 是推理模型，思考 token 也计入 max_tokens：
+            # 批次一大思考吃光预算，content 就回空串（实测 80 条判读大面积空回）。
+            payload["thinking"] = {"type": "disabled"}
+            payload["reasoning_effort"] = "none"
+        else:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+    req = urllib.request.Request(
+        base + "/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json",
+                 "Authorization": "Bearer " + (tr.get("api_key") or "sk-local"),
+                 "User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        u = data.get("usage")
+        if isinstance(u, dict):
+            USAGE["calls"] += 1
+            USAGE["prompt"] += int(u.get("prompt_tokens") or 0)
+            USAGE["completion"] += int(u.get("completion_tokens") or 0)
+            USAGE["total"] += int(u.get("total_tokens") or 0)
+            USAGE["cached"] += int((u.get("prompt_cache_hit_tokens")
+                                    or u.get("cached_tokens") or 0))
+        return (data["choices"][0]["message"].get("content") or "").strip()
+    except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError) as exc:
+        log(f"[llm] {type(exc).__name__}: {exc}")
+        return ""
+
+
+def parse_rows(text: str) -> list[dict]:
+    """把模型回复抠成 [{...}]：优先 JSONL（每行一个对象），兼容 JSON 数组 /
+    {"items":[...]} / 代码围栏 / 前后废话。坏行只丢那一行，不整批失败。"""
+    body = re.sub(r"```(?:jsonl|json)?", "", (text or "")).strip()
+    if not body:
+        return []
+    rows: list[dict] = []
+    bad = 0
+    for line in body.splitlines():
+        s = line.strip().rstrip(",")
+        if not s:
+            continue
+        if s.startswith("["):
+            s = s[1:].lstrip()
+        if s.endswith("]"):
+            s = s[:-1].rstrip()
+        if not s.startswith("{"):
+            continue
+        try:
+            obj = json.loads(s)
+        except ValueError:
+            bad += 1
+            continue
+        if isinstance(obj, dict):
+            rows.append(obj)
+    if rows:
+        # 模型可能把 JSONL 整个包进 {"items":[...]}（开了 JSON 模式时尤其常见）→ 拆开
+        flat: list[dict] = []
+        for obj in rows:
+            inner = None
+            for key in ("items", "results", "data"):
+                if isinstance(obj.get(key), list):
+                    inner = obj[key]
+                    break
+            if inner is not None and "i" not in obj:
+                flat.extend(o for o in inner if isinstance(o, dict))
+            else:
+                flat.append(obj)
+        if bad:
+            log(f"[parse_rows] 跳过 {bad} 行坏行")
+        return flat
+    # 退回整体解析：模型忽略 JSONL 指令、直接给数组/对象时走这里
+    try:
+        whole = json.loads(body)
+    except ValueError:
+        whole = None
+    if isinstance(whole, list):
+        return [o for o in whole if isinstance(o, dict)]
+    if isinstance(whole, dict):
+        for key in ("items", "results", "data"):
+            if isinstance(whole.get(key), list):
+                return [o for o in whole[key] if isinstance(o, dict)]
+        return [whole]
+    out: list[dict] = []
+    dec = json.JSONDecoder()
+    pos = 0
+    while pos < len(body):
+        brace = body.find("{", pos)
+        if brace < 0:
+            break
+        try:
+            obj, end = dec.raw_decode(body[brace:])
+        except ValueError:
+            pos = brace + 1
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+        pos = brace + end
+    return out
+
+
+def batch_size(value, default: int, total: int) -> int:
+    """0/负数 = 一次全发；未填或非法 = 默认；正整数 = 不超过 total。"""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return max(1, min(default, total)) if total else default
+    if n <= 0:
+        return max(1, total)
+    return max(1, min(n, total)) if total else n
+
+
 def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]], str]:
     """本地模型判时效/可信/是否新闻；结果缓存 7 天。失败时原样返回（不拦流程）。"""
     jcfg = cfg.get("judge", {})
@@ -610,43 +744,74 @@ def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]
     cloud_batches = 0
     todo = [g[0] for g in groups if g[0]["url"] not in cache]
     today = datetime.now().strftime("%Y-%m-%d")
-    for start in range(0, len(todo), 6):
-        chunk = todo[start:start + 6]
+
+    def one_batch(chunk: list[dict]) -> list[dict]:
+        nonlocal cloud_batches
         rows = [{"i": k, "title": it["title"][:120], "summary": it["summary"][:200],
                  "source": it["source"], "tier": it["tier"],
                  "published": it["published"][:10]} for k, it in enumerate(chunk)]
         prompt = (
-            f"今天是 {today}。你在给个人情报台筛选资讯，判断每条：\n"
+            f"今天是 {today}。你在给个人情报台筛选资讯，逐条判断：\n"
             "- fresh：1-5。这条讲的事是不是最近发生的？5=今天/本周，3=最近一个月，"
             "1=很久以前的旧闻、过时版本或常青文档（教程/文档/观点）。"
             "如果文章讲的是旧版本、旧事件（哪怕今天被转载），fresh 最多给 2。\n"
             "- credible：1-5。5=官方/论文/一手，3=可信媒体，1=传闻/营销。\n"
             "- news：1=新闻/发布/事件，0=教程/观点/文档/招聘/广告。\n"
             "- why：不超过 15 字。\n"
-            "只输出 JSON：{\"items\":[{\"i\":0,\"fresh\":5,\"credible\":4,\"news\":1,\"why\":\"...\"}]}\n\n"
-            + json.dumps({"items": rows}, ensure_ascii=False)
+            "输入（每行一个 JSON 对象）：\n"
+            + "\n".join(json.dumps(r, ensure_ascii=False) for r in rows)
+            + "\n\n只输出同样格式的 JSONL：每行一个 JSON 对象，字段 i/fresh/credible/news/why，"
+              "条数与输入一致、不许省略，不要数组、不要代码块、不要解释。"
         )
-        parsed = llm_json(prompt, tr)
-        if not parsed:
-            online = online_endpoint(cfg)
+        cap = min(8000, max(1200, 300 + 60 * len(chunk)))
+        got = parse_rows(_post_chat([{"role": "user", "content": prompt}], tr,
+                                    temperature=0.1, timeout=300, max_tokens=cap))
+        if not got:
+            # 坑 #1：本地模型没起/没解出可用行 → 必须回退云端，不许静默空结果。
+            # 判别是抽取任务，回退端点也要关思考（见 _post_chat 注释）。
+            online = online_endpoint(cfg, think=False)
             if online:
-                parsed = llm_json(prompt, online)
-                if parsed:
+                got = parse_rows(_post_chat([{"role": "user", "content": prompt}], online,
+                                            temperature=0.1, timeout=300, max_tokens=cap))
+                if got:
                     cloud_batches += 1
-        if not parsed:
-            log(f"[judge] 一批失败（start={start}）")
-            continue
-        got = parsed.get("items", []) if isinstance(parsed, dict) else []
-        for k, row in enumerate(got[:len(chunk)]):
+        return got
+
+    def apply(chunk: list[dict], rows: list[dict]) -> int:
+        filled = 0
+        for row in rows:
+            try:
+                k = int(row.get("i"))
+            except (TypeError, ValueError):
+                continue
+            if not 0 <= k < len(chunk):
+                continue
+            item = chunk[k]
             try:
                 fresh = max(1, min(5, int(row.get("fresh", 3))))
                 credible = max(1, min(5, int(row.get("credible", 3))))
                 news = 1 if int(row.get("news", 1)) else 0
             except (TypeError, ValueError):
                 continue
-            item = chunk[k]
             cache[item["url"]] = {"fresh": fresh, "credible": credible,
                                   "news": news, "why": str(row.get("why") or "")[:40]}
+            filled += 1
+        return filled
+
+    def run(chunk: list[dict]) -> None:
+        # 只有大批次才值得对半拆（拆的收益是"别一次丢一大片"）；
+        # 小批次失败直接交给末尾的单条补漏，避免模型整体不可用时把调用数放大好几倍。
+        if apply(chunk, one_batch(chunk)) == 0 and len(chunk) > 12:
+            mid = len(chunk) // 2
+            run(chunk[:mid])
+            run(chunk[mid:])
+
+    step = batch_size(jcfg.get("batch"), 6, len(todo))
+    for start in range(0, len(todo), step):
+        run(todo[start:start + step])
+    # 缺口单条补漏（最多补 24 条，避免偶发格式问题拖长整轮）
+    for item in [it for it in todo if it["url"] not in cache][:24]:
+        apply([item], one_batch([item]))
     now = datetime.now(timezone.utc).isoformat()
     conn.executemany(
         "INSERT OR REPLACE INTO judge(url,fresh,credible,news,why,checked) VALUES(?,?,?,?,?,?)",
@@ -706,7 +871,7 @@ def maybe_translate(clusters: list[list[dict]], cfg: dict) -> tuple[dict[str, di
         return {}, "没有需要翻译的英文条目"
     pairs = [(i["title"], i["summary"][:300]) for i in targets]
     got = translate_texts(pairs, tr)
-    online = online_endpoint(cfg)
+    online = online_endpoint(cfg, think=False)   # 补漏也关思考（抽取任务）
     if online:
         missing = [i for i in range(len(pairs)) if i not in got]
         if missing:
@@ -1085,7 +1250,13 @@ def selftest() -> int:
     assert "情报台" in html_text and "OpenAI" in html_text
     fake = json.loads('{"items":[{"i":0,"t":"译名","s":"译摘要"}]}')
     assert fake["items"][0]["t"] == "译名"
-    print("[selftest] 聚类 / 打分 / 渲染 / 翻译解析 全部通过")
+    # #16：判/译改成按 i 对账之后，解析层这几条是硬约束（以前只验了 json.loads 字面量）
+    rows = parse_rows('{"i":1,"why":"b"}\n{"i":0,"why":"a"}\n')
+    assert [r["i"] for r in rows] == [1, 0], "JSONL 顺序不该被改写"
+    assert len(parse_rows('{"items":[{"i":0},{"i":1}]}')) == 2, "items 包裹要拆开"
+    assert len(parse_rows('废话\n{"i":0}\n坏行\n{"i":1}')) == 2, "坏行只丢一行"
+    assert batch_size(0, 6, 78) == 78 and batch_size(None, 6, 78) == 6
+    print("[selftest] 聚类 / 打分 / 渲染 / 翻译解析 / 行对账 全部通过")
     return 0
 
 
