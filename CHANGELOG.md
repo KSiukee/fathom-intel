@@ -1,5 +1,23 @@
 # 更新日志
 
+## 0.3.1 — 2026-12-03
+
+修"本地模型没起"这条路上的空撞与静默，外加几个补丁。**实测：同一轮抓取从 3–4 分钟降到 18 秒。**
+
+### 修复
+
+- **端点连不上会熔断 2 分钟**：`_post_chat` 连接被拒时记下来，后续批次直接走回退，不再每批都撞一次（之前一轮白撞 73 次、日志刷屏、整轮明显变慢）。`HTTPError` 不熔断（端点是活的，只是拒了这次请求）；通了就清标记。
+- **本地没起不再静默**：`last_run.json` 的判别/翻译说明里会写「本地模型未启动，本轮全走云端」。
+- **云端端点不再被改回本地**：`merge_settings` 原来只要 `local_model.port` 有值就强制把 `translate.base_url` 写成 `127.0.0.1:端口`，等于用户一指云端、一按保存就被打回去。现在只在 base_url 本来就是本地时才同步。
+- **端点指向云端但 api_key 还是 `sk-local` 时自动取真 key**（`resolve_key`）：沿用 `load_search_key` 的既有优先级（配置 → 环境变量 → `~/.jiyi/settings.json`），且**只对 DeepSeek 端点生效**，不会把 DeepSeek 的 key 塞给你自己的自建端点。
+- **补上 `detect_models()`**：`POST /api/settings/models` 一直在调一个从来没定义过的函数，打开设置页就 500（`NameError`）。现在真的去 `GET /v1/models`，返回 `{ok, models, default, error}`。
+- `build_exe.ps1` 补 `--hidden-import tts`：`tts` 是函数内 import，PyInstaller 静态分析扫不到，漏了不报错、点「听」才 `ModuleNotFoundError`。
+
+### 新增
+
+- 设置页「本地模型」下方加**端点自检提示**：指向本地但没开自动拉起、本地也没在跑时，红字直说"每次调用都会先失败一次再回退云端"；指向云端时显示云端地址。
+- `tests/test_batch.py` 加第 10 组（熔断）、第 11 组（key 回退）；顺手修两处用例间的桩污染（`_post_chat` / `online_endpoint` 被前面用例替换后没还原，导致后面的用例其实跑在桩上）。
+
 ## 0.3.0 — 2026-12-03
 
 语音播报：把条目/当日简报用 MOSS TTS 合成 mp3（可选功能，不填 key 就不启用）。

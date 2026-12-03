@@ -95,6 +95,30 @@ def load_search_key(cfg: dict) -> tuple[str, str]:
     return key, base.rstrip("/")
 
 
+def _local_url(base: str) -> bool:
+    return ("127.0.0.1" in (base or "")) or ("localhost" in (base or ""))
+
+
+def resolve_key(tr: dict, cfg: dict) -> dict:
+    """端点指向 DeepSeek 云端、但 api_key 还是空/占位符（sk-local）时，
+    回退到 load_search_key 取真 key（它本来就会去读 ~/.jiyi/settings.json）。
+
+    只对 DeepSeek 端点生效：别的自建端点不该被塞入 DeepSeek 的 key。
+    """
+    base = (tr.get("base_url") or "").rstrip("/")
+    key = (tr.get("api_key") or "").strip()
+    if not base or _local_url(base) or not is_deepseek(base, tr.get("model")):
+        return tr
+    if key and key != "sk-local":
+        return tr
+    real, _ = load_search_key(cfg)
+    if not real:
+        return tr
+    out = dict(tr)
+    out["api_key"] = real
+    return out
+
+
 def llm_endpoint(cfg: dict, purpose: str = "") -> dict:
     """按用途选端点：在线已开且命中 use_for 就走 DeepSeek，否则本地。"""
     online = cfg.get("online_llm", {})
@@ -105,7 +129,7 @@ def llm_endpoint(cfg: dict, purpose: str = "") -> dict:
             base += "/v1"
         return {"base_url": base, "model": ds.get("model") or "deepseek-chat",
                 "api_key": ds["api_key"], "timeout": 180, "no_think": False}
-    return cfg.get("translate", {})
+    return resolve_key(cfg.get("translate", {}), cfg)
 
 
 def clean_md(text: str) -> str:
@@ -883,7 +907,7 @@ def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]
 
 
 def maybe_translate(clusters: list[list[dict]], cfg: dict) -> tuple[dict[str, dict], str]:
-    tr = cfg.get("translate", {})
+    tr = resolve_key(cfg.get("translate", {}), cfg)
     if not tr.get("enabled", True):
         return {}, "翻译已关闭"
     if not tr.get("base_url"):

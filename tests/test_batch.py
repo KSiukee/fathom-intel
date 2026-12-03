@@ -286,10 +286,36 @@ def t_circuit():
     ck("清掉后不再算 down", not intel._is_down("http://127.0.0.1:9/v1"))
 
 
+# ---------------------------------------------------------------- 11 云端 key 回退
+def t_resolve_key():
+    print("[11] 端点指云端但 api_key 还是占位符时，自动取真 key")
+    orig = intel.load_search_key
+    intel.load_search_key = lambda cfg: ("REALKEY", "https://api.deepseek.com")
+    try:
+        local = {"base_url": "http://127.0.0.1:8099/v1", "model": "local", "api_key": "sk-local"}
+        ck("本地端点原样不动", intel.resolve_key(local, {}) is local)
+
+        ds = {"base_url": "https://api.deepseek.com/v1", "model": "deepseek-flash",
+              "api_key": "sk-local"}
+        r = intel.resolve_key(ds, {})
+        ck("DeepSeek + 占位 key → 换成真 key", r["api_key"] == "REALKEY", r["api_key"])
+        ck("不就地改原 dict", ds["api_key"] == "sk-local", ds["api_key"])
+
+        ck("已是真 key 就不动",
+           intel.resolve_key(dict(ds, api_key="REALKEY2"), {})["api_key"] == "REALKEY2")
+        ck("空 key 也补", intel.resolve_key(dict(ds, api_key=""), {})["api_key"] == "REALKEY")
+
+        other = {"base_url": "https://my-llm.example/v1", "model": "qwen", "api_key": "sk-local"}
+        ck("非 DeepSeek 云端不塞 DeepSeek 的 key",
+           intel.resolve_key(other, {})["api_key"] == "sk-local")
+    finally:
+        intel.load_search_key = orig
+
+
 def main():
     for fn in (t_parse, t_batch, t_judge_reversed, t_judge_missing,
                t_judge_fallback, t_judge_split, t_judge_no_explosion,
-               t_translate, t_thinking, t_circuit):
+               t_translate, t_thinking, t_circuit, t_resolve_key):
         fn()
     print()
     if FAIL:

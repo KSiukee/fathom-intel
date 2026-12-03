@@ -17,7 +17,9 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -152,6 +154,40 @@ def save_config(cfg: dict) -> None:
     CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def detect_models(api_key: str = "", base_url: str = "") -> dict:
+    """列端点可用模型（GET /v1/models）。key/base 为空或是掩码时，用配置里的。
+
+    前端「检测」按钮和 DS Key 输入框失焦都会调它；返回 {ok, models, default, error}。
+    """
+    import intel
+    cfg = load_config()
+    key = (api_key or "").strip()
+    base = (base_url or "").strip()
+    if (not key) or key.startswith("****"):
+        cfg_key, cfg_base = intel.load_search_key(cfg)
+        key = cfg_key if (not key or key.startswith("****")) else key
+        base = base or cfg_base
+    base = (base or "https://api.deepseek.com").rstrip("/")
+    if not base.endswith("/v1"):
+        base += "/v1"
+    if not key:
+        return {"ok": False, "error": "没有 API key", "models": []}
+    req = urllib.request.Request(base + "/models",
+                                 headers={"Authorization": "Bearer " + key,
+                                          "User-Agent": "Fathom"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "models": []}
+    models = sorted(m["id"] for m in (data.get("data") or [])
+                    if isinstance(m, dict) and m.get("id"))
+    want = (cfg.get("deepseek") or {}).get("model") or ""
+    return {"ok": True, "models": models,
+            "default": want if want in models else (models[0] if models else ""),
+            "error": ""}
+
+
 def public_settings() -> dict:
     cfg = load_config()
     ds = dict(cfg.get("deepseek", {}))
@@ -201,13 +237,17 @@ def merge_settings(body: dict) -> dict:
             continue
         cfg.setdefault(section, {})["batch"] = max(0, min(200, val))
     save_config(cfg)
-    # 本地端点变了就同步翻译端点端口
+    # 只有"跟着本地端口走"的配置才同步端口与关思考；
+    # 指向云端时不许被覆盖（否则用户一按保存，云端端点就被改回本地，白配）。
     lm = cfg.get("local_model", {})
     tr = cfg.setdefault("translate", {})
-    if lm.get("port"):
-        tr["base_url"] = f"http://127.0.0.1:{lm['port']}/v1"
-    if "no_think" in lm:
-        tr["no_think"] = bool(lm["no_think"])
+    cur = (tr.get("base_url") or "")
+    tracking_local = ("127.0.0.1" in cur) or ("localhost" in cur) or not cur
+    if tracking_local:
+        if lm.get("port"):
+            tr["base_url"] = f"http://127.0.0.1:{lm['port']}/v1"
+        if "no_think" in lm:
+            tr["no_think"] = bool(lm["no_think"])
     save_config(cfg)
     return cfg
 

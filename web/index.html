@@ -43,6 +43,9 @@ button,input{font:inherit;color:inherit}
 .btn.primary{border-color:var(--accent);color:var(--accent)}
 .seg{display:flex;gap:6px;margin-top:2px}
 .seg .btn.on{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.tip{margin:4px 0 2px;font-size:12.5px;line-height:1.6;color:var(--weak)}
+.tip.bad{color:#c0563a}
+.tip.good{color:var(--weak)}
 .btn:disabled{opacity:.5;cursor:default}
 .icon{padding:5px 9px}
 .layout{display:grid;grid-template-columns:232px minmax(0,1fr) 268px;height:calc(100% - 56px)}
@@ -233,6 +236,7 @@ button,input{font:inherit;color:inherit}
       </div>
       <label class="check"><input type="checkbox" id="lmNoThink"> 关闭思考（Qwen3 必开，不然翻译慢 4 倍）</label>
       <label class="check"><input type="checkbox" id="lmAutoStart"> 抓取时自动拉起本地模型（低配机器可关，全程走云端）</label>
+      <div class="tip" id="localWarn"></div>
 
       <h4>处理档位 <span class="muted">（每批判几条）</span></h4>
       <div class="seg" id="batchSeg">
@@ -668,6 +672,25 @@ $("#openSettings").onclick = async () => {
   $("#mossCount").value = moss.day_count || 6;
   loadVoices(moss.voice_id || "");
   $("#setMsg").textContent = cfg._local_alive ? "本地模型在跑" : "本地模型未起（抓取时会自动拉起）";
+  // 端点自检：指着本地却没开自动拉起 = 每次调用都先失败一次再回退云端
+  {
+    const trBase = (cfg.translate || {}).base_url || "";
+    const localTr = /127\.0\.0\.1|localhost/.test(trBase);
+    const w = $("#localWarn");
+    if (localTr && lm.auto_start === false && !cfg._local_alive) {
+      w.className = "tip bad";
+      w.innerHTML = `翻译端点指着本地 <code>${esc(trBase)}</code>，但「自动拉起」没开、本地也没在跑 —— <b>每次调用都会先失败一次再回退云端</b>（一轮能白撞几十次）。要么勾上自动拉起，要么把端点改成云端。`;
+    } else if (localTr && !cfg._local_alive) {
+      w.className = "tip";
+      w.textContent = "本地模型未起，抓取时会自动拉起（首次约 1–2 分钟）。";
+    } else if (localTr) {
+      w.className = "tip good";
+      w.textContent = "翻译端点：本地（模型在跑）。";
+    } else {
+      w.className = "tip good";
+      w.textContent = `翻译端点：云端 ${trBase} —— 不依赖本地模型。`;
+    }
+  }
   if (ds.api_key) detectModels();
   const lmCfg = cfg.local_model || {};
   $("#stopModel").style.display = (lmCfg.exe && lmCfg.model) ? "" : "none";
