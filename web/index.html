@@ -32,6 +32,15 @@ select{appearance:none;-webkit-appearance:none;font:inherit;font-size:13px;curso
   background-repeat:no-repeat;background-position:right 8px center}
 select:hover{background-color:var(--paper-dim)}
 select:focus{outline:none;border-color:var(--accent)}
+/* 自绘下拉菜单（原生 select 没法把"占位项"从弹层里藏掉，会重复出现一次） */
+.menu{position:relative}
+.menu-list{position:absolute;right:0;top:calc(100% + 4px);min-width:152px;display:none;
+  background:var(--paper);border:1px solid var(--line);border-radius:6px;
+  box-shadow:0 6px 20px var(--shadow);z-index:70;padding:4px}
+.menu.on .menu-list{display:block}
+.mi{display:block;width:100%;text-align:left;background:transparent;border:0;border-radius:4px;
+  padding:6px 10px;font:inherit;font-size:13px;color:var(--ink);cursor:pointer;white-space:nowrap}
+.mi:hover{background:var(--hover)}
 html{scrollbar-color:var(--line) transparent;scrollbar-width:thin}
 ::-webkit-scrollbar{width:10px;height:10px}
 ::-webkit-scrollbar-thumb{background:var(--line);border-radius:6px;border:2px solid var(--paper)}
@@ -196,11 +205,13 @@ button,input{font:inherit;color:inherit}
   <div class="spacer"></div>
   <div class="prog" id="prog"><i id="progBar"></i></div>
   <div class="meta" id="meta">—</div>
-  <select id="exportSel" title="导出收藏">
-    <option value="">导出…</option>
-    <option value="md">导出 Markdown</option>
-    <option value="json">导出 JSON</option>
-  </select>
+  <div class="menu" id="exportMenu">
+    <button class="btn" id="exportBtn" title="导出收藏">导出…</button>
+    <div class="menu-list">
+      <button class="mi" data-fmt="md">导出 Markdown</button>
+      <button class="mi" data-fmt="json">导出 JSON</button>
+    </div>
+  </div>
   <button class="btn" id="todayAudio" title="把今天前几条合成语音播报">听今天</button>
   <button class="btn" id="openAssistant">助手</button>
   <button class="btn" id="openSettings">设置</button>
@@ -1050,11 +1061,22 @@ async function exportStars(fmt) {
   download(`情报台收藏-${day}.md`, lines.join("\n"), "text/markdown");
 }
 
-$("#exportSel").onchange = (e) => {
-  const fmt = e.target.value;
-  e.target.value = "";                 // 选完复位，下次还能选同一项
-  if (fmt) exportStars(fmt);
+$("#exportBtn").onclick = (e) => {
+  e.stopPropagation();
+  $("#exportMenu").classList.toggle("on");
 };
+document.querySelectorAll("#exportMenu .mi").forEach((b) => {
+  b.onclick = (e) => {
+    e.stopPropagation();
+    $("#exportMenu").classList.remove("on");
+    exportStars(b.dataset.fmt);
+  };
+});
+// 点别处/Esc 收起来
+document.addEventListener("click", () => $("#exportMenu").classList.remove("on"));
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") $("#exportMenu").classList.remove("on");
+});
 
 let topicsData = { categories: [] };
 
