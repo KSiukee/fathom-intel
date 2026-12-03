@@ -41,6 +41,8 @@ select:focus{outline:none;border-color:var(--accent)}
 .mi{display:block;width:100%;text-align:left;background:transparent;border:0;border-radius:4px;
   padding:6px 10px;font:inherit;font-size:13px;color:var(--ink);cursor:pointer;white-space:nowrap}
 .mi:hover{background:var(--hover)}
+.mi.on{background:var(--accent-soft);color:var(--accent)}
+#catBtn{max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 html{scrollbar-color:var(--line) transparent;scrollbar-width:thin}
 ::-webkit-scrollbar{width:10px;height:10px}
 ::-webkit-scrollbar-thumb{background:var(--line);border-radius:6px;border:2px solid var(--paper)}
@@ -93,8 +95,6 @@ button,input{font:inherit;color:inherit}
 .toolbar{display:flex;align-items:center;gap:12px;margin-bottom:14px}
 #q{flex:1;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:7px 10px;outline:none}
 #q:focus{border-color:var(--accent)}
-#fetchCat{background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:6px 8px;color:var(--ink);outline:none;max-width:110px}
-#fetchCat:focus{border-color:var(--accent)}
 #sort{background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:6px 8px;color:var(--ink);outline:none}
 #sort:focus{border-color:var(--accent)}
 #count{color:var(--weak);font-size:12px;white-space:nowrap}
@@ -206,7 +206,7 @@ button,input{font:inherit;color:inherit}
   <div class="prog" id="prog"><i id="progBar"></i></div>
   <div class="meta" id="meta">—</div>
   <div class="menu" id="exportMenu">
-    <button class="btn" id="exportBtn" title="导出收藏">导出…</button>
+    <button class="btn" id="exportBtn" title="导出收藏">导出</button>
     <div class="menu-list">
       <button class="mi" data-fmt="md">导出 Markdown</button>
       <button class="mi" data-fmt="json">导出 JSON</button>
@@ -215,7 +215,12 @@ button,input{font:inherit;color:inherit}
   <button class="btn" id="todayAudio" title="把今天前几条合成语音播报">听今天</button>
   <button class="btn" id="openAssistant">助手</button>
   <button class="btn" id="openSettings">设置</button>
-  <select id="fetchCat" title="抓取范围"><option value="">全部类</option></select>
+  <div class="menu" id="catMenu">
+    <button class="btn" id="catBtn" title="抓取范围">全部类</button>
+    <div class="menu-list" id="catList">
+      <button class="mi on" data-cat="">全部类</button>
+    </div>
+  </div>
   <button class="btn primary" id="refresh">抓取</button>
 </header>
 <div class="layout">
@@ -548,7 +553,7 @@ async function refresh() {
   if (btn.disabled) return;
   btn.disabled = true;
   btn.textContent = "抓取中…";
-  await fetch("/api/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ category: $("#fetchCat").value }) });
+  await fetch("/api/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ category: fetchCat }) });
   const started = Date.now();
   const timer = setInterval(async () => {
     const st = await (await fetch("/api/status")).json();
@@ -1061,21 +1066,30 @@ async function exportStars(fmt) {
   download(`情报台收藏-${day}.md`, lines.join("\n"), "text/markdown");
 }
 
-$("#exportBtn").onclick = (e) => {
-  e.stopPropagation();
-  $("#exportMenu").classList.toggle("on");
-};
+let fetchCat = "";
+function closeMenus() {
+  document.querySelectorAll(".menu").forEach((m) => m.classList.remove("on"));
+}
+function toggleMenu(id, ev) {
+  ev.stopPropagation();
+  const box = $(id);
+  const wasOn = box.classList.contains("on");
+  closeMenus();
+  if (!wasOn) box.classList.add("on");
+}
+$("#exportBtn").onclick = (e) => toggleMenu("#exportMenu", e);
+$("#catBtn").onclick = (e) => toggleMenu("#catMenu", e);
 document.querySelectorAll("#exportMenu .mi").forEach((b) => {
   b.onclick = (e) => {
     e.stopPropagation();
-    $("#exportMenu").classList.remove("on");
+    closeMenus();
     exportStars(b.dataset.fmt);
   };
 });
 // 点别处/Esc 收起来
-document.addEventListener("click", () => $("#exportMenu").classList.remove("on"));
+document.addEventListener("click", closeMenus);
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") $("#exportMenu").classList.remove("on");
+  if (e.key === "Escape") closeMenus();
 });
 
 let topicsData = { categories: [] };
@@ -1227,10 +1241,20 @@ let CATS = [];
 async function loadCategories() {
   const t = await (await fetch("/api/topics")).json();
   CATS = (t.categories || []).map((c) => c.name);
-  const sel = $("#fetchCat");
-  const cur = sel.value;
-  sel.innerHTML = `<option value="">全部类</option>` + CATS.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
-  sel.value = cur;
+  const list = $("#catList");
+  const item = (val, label) =>
+    `<button class="mi${fetchCat === val ? " on" : ""}" data-cat="${esc(val)}">${esc(label)}</button>`;
+  list.innerHTML = [item("", "全部类")].concat(CATS.map((n) => item(n, n))).join("");
+  $("#catBtn").textContent = fetchCat || "全部类";
+  document.querySelectorAll("#catList .mi").forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      fetchCat = b.dataset.cat || "";
+      $("#catBtn").textContent = fetchCat || "全部类";
+      document.querySelectorAll("#catList .mi").forEach((x) => x.classList.toggle("on", x === b));
+      closeMenus();
+    };
+  });
 }
 
 let lastStamp = "";
