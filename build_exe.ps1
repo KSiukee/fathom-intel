@@ -11,6 +11,7 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed `
   --add-data "config.example.json;." `
   --hidden-import intel `
   --hidden-import deepen `
+  --hidden-import tts `
   gui.py
 
 Copy-Item config.example.json dist\config.example.json -Force

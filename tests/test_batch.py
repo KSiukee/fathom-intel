@@ -264,10 +264,32 @@ def t_thinking():
         intel.load_search_key = orig
 
 
+# ---------------------------------------------------------------- 10 熔断
+def t_circuit():
+    print("[10] 端点连不上只撞一次（熔断），不是每批都撞")
+    intel._post_chat = ORIG_POST_CHAT          # 前面用例留了桩，换回真身
+    intel._DOWN.clear()
+    bad = {"base_url": "http://127.0.0.1:9/v1", "model": "local", "no_think": True}
+
+    r1 = intel._post_chat([{"role": "user", "content": "x"}], bad, timeout=2)
+    ck("第一次返回空", r1 == "", r1)
+    ck("已标记为 down", intel._is_down("http://127.0.0.1:9/v1"))
+    ck("local_down() 也看得到（带尾斜杠）", intel.local_down("http://127.0.0.1:9/v1/"))
+
+    t2 = time.time()
+    r2 = intel._post_chat([{"role": "user", "content": "x"}], bad, timeout=2)
+    cost = time.time() - t2
+    ck("第二次直接返回空", r2 == "")
+    ck("第二次几乎不耗时（<50ms，没再连）", cost < 0.05, round(cost, 3))
+
+    intel._DOWN.clear()
+    ck("清掉后不再算 down", not intel._is_down("http://127.0.0.1:9/v1"))
+
+
 def main():
     for fn in (t_parse, t_batch, t_judge_reversed, t_judge_missing,
                t_judge_fallback, t_judge_split, t_judge_no_explosion,
-               t_translate, t_thinking):
+               t_translate, t_thinking, t_circuit):
         fn()
     print()
     if FAIL:

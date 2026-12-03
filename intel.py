@@ -586,6 +586,22 @@ def llm_text(prompt: str, tr: dict, max_tokens: int = 1600, timeout: float = 300
         return ""
 
 
+# 端点连不上时别每批都去撞：记一下失败时间，短时间内的后续调用直接跳过。
+# 典型场景：本地 9B 没启动（auto_start=false 或加载失败），一轮里会白撞几十次。
+_DOWN: dict[str, float] = {}
+_DOWN_TTL = 120.0
+
+
+def _is_down(base: str) -> bool:
+    ts = _DOWN.get(base)
+    return bool(ts) and (time.time() - ts) < _DOWN_TTL
+
+
+def local_down(base_url: str) -> bool:
+    """给上层拼提示用：这个端点刚才是不是连不上。"""
+    return _is_down((base_url or "").rstrip("/"))
+
+
 def is_deepseek(base_url: str, model: str | None = None) -> bool:
     """判断这个端点是不是 DeepSeek 官方（决定用哪套关思考参数）。"""
     host = (urllib.parse.urlparse(base_url or "").hostname or "").lower()
@@ -602,6 +618,8 @@ def _post_chat(messages: list[dict], tr: dict, temperature: float = 0.2,
     base = (tr.get("base_url") or "").rstrip("/")
     if not base:
         return ""
+    if _is_down(base):
+        return ""      # 刚连不上过，直接走回退，不再逐批去撞
     payload = {"model": tr.get("model") or "local", "temperature": temperature,
                "max_tokens": max_tokens, "messages": messages}
     if tr.get("no_think"):
@@ -621,6 +639,7 @@ def _post_chat(messages: list[dict], tr: dict, temperature: float = 0.2,
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
+        _DOWN.pop(base, None)          # 通了就清掉熔断标记
         u = data.get("usage")
         if isinstance(u, dict):
             USAGE["calls"] += 1
@@ -630,8 +649,16 @@ def _post_chat(messages: list[dict], tr: dict, temperature: float = 0.2,
             USAGE["cached"] += int((u.get("prompt_cache_hit_tokens")
                                     or u.get("cached_tokens") or 0))
         return (data["choices"][0]["message"].get("content") or "").strip()
-    except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError) as exc:
-        log(f"[llm] {type(exc).__name__}: {exc}")
+    except urllib.error.HTTPError as exc:
+        # 服务端有响应（4xx/5xx）说明端点是活的，不算"连不上"，不熔断
+        log(f"[llm] HTTP {exc.code}：{base}")
+        return ""
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        _DOWN[base] = time.time()
+        log(f"[llm] {base} 连不上（{type(exc).__name__}），后面 {int(_DOWN_TTL)} 秒直接走回退")
+        return ""
+    except (KeyError, ValueError) as exc:
+        log(f"[llm] 回包解析失败：{type(exc).__name__}: {exc}")
         return ""
 
 
@@ -1225,6 +1252,13 @@ def run(args: argparse.Namespace) -> int:
     md_path.write_text(render_md(day, groups, cfg, tr_note, health, kw_alerts), encoding="utf-8")
     save_db([i for g in groups for i in g])
     save_digest(day, groups, tr_map, keywords)
+    # 本地端点本轮没起来时，把这件事写进 last_run，别只在日志里刷屏
+    tr_base = (cfg.get("translate") or {}).get("base_url", "")
+    if tr_base and local_down(tr_base):
+        flag = "；本地模型未启动，本轮全走云端"
+        tr_note += flag
+        judge_note += flag
+
     write_last_run(day, groups, tr_note, health, keywords, judge_note,
                    skipped_old=skipped_old, category=category)
 
