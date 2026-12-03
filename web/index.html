@@ -80,6 +80,14 @@ button,input{font:inherit;color:inherit}
 .right{border-left:1px solid var(--line)}
 .side-h{font-size:11px;letter-spacing:.12em;color:var(--weak);margin:14px 6px 7px}
 .side-h:first-child{margin-top:2px}
+/* 可折叠的分区标题（目前只给「信源」用；带按钮的标题别加 fold） */
+.side-h.fold{display:flex;align-items:center;gap:5px;cursor:pointer;user-select:none;border-radius:4px}
+.side-h.fold:hover{color:var(--ink-soft)}
+.side-h.fold .caret{width:0;height:0;flex:0 0 auto;
+  border-top:4px solid transparent;border-bottom:4px solid transparent;border-left:5px solid currentColor;
+  transform:rotate(90deg);transition:transform .15s}
+.side-h.fold.closed .caret{transform:rotate(0)}
+.side-h.fold.closed + div{display:none}
 .day{display:flex;justify-content:space-between;align-items:baseline;padding:6px 8px;border-radius:4px;cursor:pointer;color:var(--ink-soft)}
 .day:hover{background:var(--hover)}
 .day.on{background:var(--accent-soft);color:var(--accent)}
@@ -226,7 +234,7 @@ button,input{font:inherit;color:inherit}
 <div class="layout">
   <aside class="side">
     <div class="side-h">日期</div><div id="dates"></div>
-    <div class="side-h">信源</div><div id="health"></div>
+    <div class="side-h fold" data-fold="health">信源 <i class="caret"></i></div><div id="health"></div>
   </aside>
   <main class="main">
     <div class="toolbar">
@@ -1090,6 +1098,16 @@ document.querySelectorAll("#exportMenu .mi").forEach((b) => {
 document.addEventListener("click", closeMenus);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeMenus();
+});
+
+// 可折叠分区（目前只有「信源」）：收起状态记在本地，下次打开还是收着的
+document.querySelectorAll(".side-h.fold").forEach((h) => {
+  const key = "fold-" + (h.dataset.fold || "x");
+  if (localStorage.getItem(key) === "1") h.classList.add("closed");
+  h.onclick = () => {
+    h.classList.toggle("closed");
+    localStorage.setItem(key, h.classList.contains("closed") ? "1" : "");
+  };
 });
 
 let topicsData = { categories: [] };
