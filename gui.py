@@ -22,6 +22,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
@@ -106,8 +107,14 @@ def init_db() -> None:
                                          news INT, why TEXT, checked TEXT);
         CREATE TABLE IF NOT EXISTS star(cid TEXT PRIMARY KEY, day TEXT, created TEXT);
         CREATE TABLE IF NOT EXISTS seen(url TEXT PRIMARY KEY, title TEXT, first_seen TEXT);
+        CREATE TABLE IF NOT EXISTS archive(day TEXT PRIMARY KEY, at TEXT, reason TEXT);
         """)
         conn.commit()
+        # 收藏快照：归档/删除某天之后，收藏的条目还要能看能读（不能只剩一个悬空 cid）
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(star)")]
+        if "payload" not in cols:
+            conn.execute("ALTER TABLE star ADD COLUMN payload TEXT")
+            conn.commit()
     finally:
         conn.close()
 
@@ -121,9 +128,11 @@ def query(sql: str, args: tuple = ()) -> list[tuple]:
 
 
 def dates() -> list[dict]:
-    rows = query("SELECT day, COUNT(*), MAX(score) FROM digest GROUP BY day ORDER BY day DESC")
+    """日期列表：已归档的不显示（归档页里能看能恢复）。"""
+    rows = query("SELECT day, COUNT(*) FROM digest "
+                 "WHERE day NOT IN (SELECT day FROM archive) GROUP BY day ORDER BY day DESC")
     out = []
-    for d, c, _ in rows:
+    for d, c in rows:
         out.append({"day": d, "count": c,
                     "backfill": (DATA / "backfill" / f"{d}.json").exists()})
     return out
@@ -132,7 +141,9 @@ def dates() -> list[dict]:
 def digest(day: str | None) -> dict:
     init_db()
     if not day:
-        got = query("SELECT day FROM digest ORDER BY day DESC LIMIT 1")
+        got = (query("SELECT day FROM digest WHERE day NOT IN (SELECT day FROM archive) "
+                     "ORDER BY day DESC LIMIT 1")
+               or query("SELECT day FROM digest ORDER BY day DESC LIMIT 1"))
         day = got[0][0] if got else ""
     rows = query("SELECT payload FROM digest WHERE day=? ORDER BY score DESC", (day,))
     clusters = [json.loads(p) for (p,) in rows]
@@ -142,6 +153,11 @@ def digest(day: str | None) -> dict:
     except (OSError, ValueError):
         pass
     cfg = load_config()
+    # 打开界面时也检查一次自动归档（纯 SQL，很快；抓取结束时还会再跑一次）
+    try:
+        apply_auto_archive(cfg)
+    except Exception:  # noqa: BLE001  归档出问题不许影响看新闻
+        pass
     today = time.strftime("%Y-%m-%d")
     # 冷却：抓取失败不会写 last_run，别让刷新页面反复触发自动抓取
     try:
@@ -151,8 +167,10 @@ def digest(day: str | None) -> dict:
     should_fetch = (bool((cfg.get("fetch") or {}).get("on_open", True))
                     and (last.get("day") != today or not clusters)
                     and last_try > 600)
+    arch = archived_days()
     return {"day": day, "clusters": clusters, "last_run": last,
             "dates": dates(), "stars": star_cids(), "should_fetch": should_fetch,
+            "archived": day in arch, "archived_at": (arch.get(day) or {}).get("at", ""),
             "stale": day != today}
 
 
@@ -226,13 +244,16 @@ def public_settings() -> dict:
     if moss.get("api_key"):
         moss["api_key"] = "****"
     cfg["moss"] = moss
+    arc = dict(cfg.get("archive") or {})
+    cfg["archive"] = arc
+    cfg["archive"]["cutoff"] = auto_archive_cutoff(cfg)
     cfg["_local_alive"] = local_alive()
     return cfg
 
 
 def merge_settings(body: dict) -> dict:
     cfg = load_config()
-    for section in ("deepseek", "local_model", "judge", "online_llm", "dedupe", "moss"):
+    for section in ("deepseek", "local_model", "judge", "online_llm", "dedupe", "moss", "archive"):
         incoming = body.get(section)
         if not isinstance(incoming, dict):
             continue
@@ -252,6 +273,13 @@ def merge_settings(body: dict) -> dict:
         except (TypeError, ValueError):
             continue
         cfg.setdefault(section, {})["batch"] = max(0, min(200, val))
+    arc = cfg.setdefault("archive", {})
+    if str(arc.get("mode")) not in ("off", "monthly", "days"):
+        arc["mode"] = "off"
+    try:
+        arc["days"] = max(1, min(3650, int(arc.get("days") or 90)))
+    except (TypeError, ValueError):
+        arc["days"] = 90
     save_config(cfg)
     # 只有"跟着本地端口走"的配置才同步端口与关思考；
     # 指向云端时不许被覆盖（否则用户一按保存，云端端点就被改回本地，白配）。
@@ -359,6 +387,16 @@ def star_conn() -> sqlite3.Connection:
     return conn
 
 
+def _snapshot_payload(conn: sqlite3.Connection, cid: str) -> str:
+    """收藏那一刻把条目内容存一份，之后那天的 digest 被删也不影响收藏。"""
+    try:
+        row = conn.execute(
+            "SELECT payload FROM digest WHERE cid=? ORDER BY day DESC LIMIT 1", (cid,)).fetchone()
+        return row[0] if row else ""
+    except sqlite3.Error:
+        return ""
+
+
 def star_toggle(cid: str, day: str = "") -> bool:
     conn = star_conn()
     try:
@@ -367,8 +405,8 @@ def star_toggle(cid: str, day: str = "") -> bool:
             conn.execute("DELETE FROM star WHERE cid=?", (cid,))
             conn.commit()
             return False
-        conn.execute("INSERT INTO star(cid,day,created) VALUES(?,?,?)",
-                     (cid, day, json.dumps(time.time())))
+        conn.execute("INSERT INTO star(cid,day,created,payload) VALUES(?,?,?,?)",
+                     (cid, day, json.dumps(time.time()), _snapshot_payload(conn, cid)))
         conn.commit()
         return True
     finally:
@@ -386,22 +424,137 @@ def star_cids() -> list[str]:
 def starred_clusters() -> list[dict]:
     conn = star_conn()
     try:
-        rows = conn.execute(
-            "SELECT cid FROM star ORDER BY created DESC").fetchall()
+        # 优先用收藏自带的快照；老收藏没快照就回 digest 补一次并写回
+        rows = conn.execute("SELECT cid, payload FROM star ORDER BY created DESC").fetchall()
+        out = []
+        for cid, snap in rows:
+            if not snap:
+                snap = _snapshot_payload(conn, cid)
+                if snap:
+                    conn.execute("UPDATE star SET payload=? WHERE cid=?", (snap, cid))
+                    conn.commit()
+            if snap:
+                try:
+                    out.append(json.loads(snap))
+                except ValueError:
+                    pass
+        return out
     finally:
         conn.close()
-    out = []
+
+
+# ---------------------------------------------------------------- 归档
+# 语义：归档 = 打标记 + 从日期列表隐藏（**不搬数据、不省空间**）。
+# 彻底删除才是真删，而且收藏的快照不受影响。
+
+def archived_days() -> dict[str, dict]:
+    rows = query("SELECT day, at, reason FROM archive")
+    return {d: {"at": at or "", "reason": r or ""} for d, at, r in rows}
+
+
+def archive_days(days: list[str], reason: str = "手动") -> int:
+    if not days:
+        return 0
     conn = db()
     try:
-        for (cid,) in rows:
-            row = conn.execute(
-                "SELECT payload FROM digest WHERE cid=? ORDER BY day DESC LIMIT 1", (cid,)
-            ).fetchone()
-            if row:
-                out.append(json.loads(row[0]))
+        at = time.strftime("%Y-%m-%d %H:%M:%S")
+        n = 0
+        for d in days:
+            cur = conn.execute("INSERT OR IGNORE INTO archive(day,at,reason) VALUES(?,?,?)",
+                               (d, at, reason))
+            n += cur.rowcount if cur.rowcount > 0 else 0
+        conn.commit()
+        return n
     finally:
         conn.close()
+
+
+def unarchive_days(days: list[str]) -> int:
+    if not days:
+        return 0
+    conn = db()
+    try:
+        n = 0
+        for d in days:
+            n += conn.execute("DELETE FROM archive WHERE day=?", (d,)).rowcount
+        conn.commit()
+        return n
+    finally:
+        conn.close()
+
+
+def purge_days(days: list[str]) -> dict:
+    """彻底删除这些天的 digest。收藏的快照在 star 表里，不受影响。"""
+    if not days:
+        return {"ok": True, "days": 0, "items": 0, "kept_stars": 0}
+    conn = db()
+    try:
+        total = 0
+        kept = 0
+        for d in days:
+            cids = [r[0] for r in conn.execute("SELECT cid FROM digest WHERE day=?", (d,))]
+            if cids:
+                marks = ",".join("?" * len(cids))
+                kept += conn.execute(
+                    f"SELECT COUNT(*) FROM star WHERE cid IN ({marks})", cids).fetchone()[0]
+            total += conn.execute("DELETE FROM digest WHERE day=?", (d,)).rowcount
+            conn.execute("DELETE FROM archive WHERE day=?", (d,))
+        conn.commit()
+        return {"ok": True, "days": len(days), "items": total, "kept_stars": kept}
+    finally:
+        conn.close()
+
+
+def calendar_days() -> list[dict]:
+    """日历用：每一天 + 组数 + 收藏数 + 是否补抓 + 是否归档。一次给全，前端自己翻月。"""
+    arch = archived_days()
+    rows = query("SELECT day, COUNT(*) FROM digest GROUP BY day ORDER BY day DESC")
+    star_by_day = {d: c for d, c in query(
+        "SELECT day, COUNT(*) FROM star WHERE day != '' GROUP BY day")}
+    out = []
+    for d, c in rows:
+        out.append({
+            "day": d, "count": c,
+            "stars": star_by_day.get(d, 0),
+            "backfill": (DATA / "backfill" / f"{d}.json").exists(),
+            "archived": d in arch,
+            "archived_at": (arch.get(d) or {}).get("at", ""),
+        })
     return out
+
+
+def auto_archive_cutoff(cfg: dict) -> str:
+    """按设置算出"这条线以前的日子该归档"，返回截止日（含）。空串 = 不归档。"""
+    arc = cfg.get("archive") or {}
+    mode = str(arc.get("mode") or "off").lower()
+    if mode == "monthly":
+        first = datetime.now().replace(day=1)
+        return (first - timedelta(days=1)).strftime("%Y-%m-%d")
+    if mode == "days":
+        try:
+            n = int(arc.get("days") or 90)
+        except (TypeError, ValueError):
+            n = 90
+        n = max(1, min(3650, n))
+        return (datetime.now() - timedelta(days=n)).strftime("%Y-%m-%d")
+    return ""
+
+
+def apply_auto_archive(cfg: dict | None = None) -> int:
+    """抓取后/打开时各跑一次；纯 SQL，很快。"""
+    cfg = cfg if cfg is not None else load_config()
+    cutoff = auto_archive_cutoff(cfg)
+    if not cutoff:
+        return 0
+    days = [d for (d,) in query(
+        "SELECT DISTINCT day FROM digest WHERE day <= ? AND day NOT IN (SELECT day FROM archive)",
+        (cutoff,))]
+    if not days:
+        return 0
+    n = archive_days(days, reason=f"自动（{(cfg.get('archive') or {}).get('mode')}）")
+    if n:
+        print(f"[archive] 自动归档 {n} 天（截止 {cutoff}）")
+    return n
 
 
 def ask_article(cid: str, question: str) -> dict:
@@ -724,6 +877,11 @@ def run_pipeline(category: str = "") -> None:
     finally:
         STATE["took"] = round(time.time() - STATE["started"], 1)
         STATE["running"] = False
+        if not STATE.get("error"):
+            try:
+                apply_auto_archive()
+            except Exception:  # noqa: BLE001  归档失败不许影响抓取结果
+                pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -828,6 +986,11 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             self.send_json(ledger.summary(load_config(), days=max(1, min(365, days))))
             return
+        if parsed.path == "/api/calendar":
+            self.send_json({"ok": True, "days": calendar_days(),
+                            "cutoff": auto_archive_cutoff(load_config()),
+                            "mode": (load_config().get("archive") or {}).get("mode", "off")})
+            return
         self.send_error(404)
 
     def do_POST(self) -> None:
@@ -917,6 +1080,28 @@ class Handler(BaseHTTPRequestHandler):
                 return
             on = star_toggle(cid, str(payload.get("day", "")))
             self.send_json({"ok": True, "starred": on, "cids": star_cids()})
+            return
+        if self.path == "/api/archive":
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b"{}"
+            payload = json.loads(body.decode("utf-8") or "{}")
+            action = str(payload.get("action") or "")
+            days = [str(d) for d in (payload.get("days") or []) if d]
+            if action == "archive":
+                n = archive_days(days, reason="手动")
+                self.send_json({"ok": True, "changed": n, "days": calendar_days()})
+            elif action == "restore":
+                n = unarchive_days(days)
+                self.send_json({"ok": True, "changed": n, "days": calendar_days()})
+            elif action == "purge":
+                if payload.get("confirm") is not True:
+                    self.send_json({"ok": False, "error": "彻底删除需要 confirm=true"}, 400)
+                    return
+                res = purge_days(days)
+                res["days"] = calendar_days()
+                self.send_json(res)
+            else:
+                self.send_json({"ok": False, "error": "未知 action"}, 400)
             return
         if self.path == "/api/ask":
             length = int(self.headers.get("Content-Length") or 0)

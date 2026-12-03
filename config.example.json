@@ -80,5 +80,9 @@
   },
   "fetch": {
     "on_open": true
+  },
+  "archive": {
+    "mode": "off",
+    "days": 90
   }
 }

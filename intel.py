@@ -1494,6 +1494,17 @@ def run(args: argparse.Namespace) -> int:
     md_path.write_text(render_md(day, groups, cfg, tr_note, health, kw_alerts), encoding="utf-8")
     save_db([i for g in groups for i in g])
     save_digest(day, groups, tr_map, keywords)
+    if target:
+        # 补一个已经归档的日子，补完你得能看见——顺手取消归档（表可能还没建，容错）
+        try:
+            conn = sqlite3.connect(DATA_DIR / "intel.db")
+            try:
+                conn.execute("DELETE FROM archive WHERE day=?", (day,))
+                conn.commit()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
     _stage("render", 1, 1)
     # 本地端点本轮没起来时，把这件事写进 last_run，别只在日志里刷屏
     tr_base = (cfg.get("translate") or {}).get("base_url", "")

@@ -42,6 +42,25 @@ select:focus{outline:none;border-color:var(--accent)}
   padding:6px 10px;font:inherit;font-size:13px;color:var(--ink);cursor:pointer;white-space:nowrap}
 .mi:hover{background:var(--hover)}
 .mi.on{background:var(--accent-soft);color:var(--accent)}
+/* 归档管理：月历 */
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:6px}
+.cal .wd{text-align:center;font-size:11px;color:var(--weak);padding:2px 0 4px}
+.cal .d{position:relative;min-height:46px;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:1px;border:1px solid transparent;border-radius:5px;
+  font-size:12.5px;color:var(--weak);font-variant-numeric:tabular-nums}
+.cal .d.has{color:var(--ink);background:var(--paper-dim);cursor:pointer}
+.cal .d.has:hover{border-color:var(--accent)}
+.cal .d.arch{color:var(--weak);border:1px dashed var(--line);cursor:pointer}
+.cal .d.arch:hover{border-color:var(--accent)}
+.cal .d.today{box-shadow:inset 0 0 0 1px var(--accent-soft)}
+.cal .d.pick{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.cal .d .cnt{font-size:10px;color:var(--weak);line-height:1}
+.cal .d .dot{position:absolute;top:4px;right:5px;width:5px;height:5px;border-radius:50%;background:var(--accent)}
+.calbar{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.calbar b{font-size:13px}
+.arcdet{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding:9px 11px;
+  border:1px solid var(--line);border-radius:6px;font-size:12.5px;color:var(--ink-soft)}
+.arcdet .t{color:var(--ink);font-weight:600}
 #catBtn{max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 html{scrollbar-color:var(--line) transparent;scrollbar-width:thin}
 ::-webkit-scrollbar{width:10px;height:10px}
@@ -233,7 +252,7 @@ button,input{font:inherit;color:inherit}
 </header>
 <div class="layout">
   <aside class="side">
-    <div class="side-h">日期</div><div id="dates"></div>
+    <div class="side-h">日期 <button class="mini" id="openArchive" title="按月查看 / 恢复 / 删除">归档</button></div><div id="dates"></div>
     <div class="side-h fold" data-fold="health">信源 <i class="caret"></i></div><div id="health"></div>
   </aside>
   <main class="main">
@@ -317,6 +336,19 @@ button,input{font:inherit;color:inherit}
         <label>音色列表 <button class="btn" id="loadVoices" style="padding:2px 8px">刷新</button></label>
       </div>
 
+      <h4>归档</h4>
+      <label>自动归档
+        <select id="arcMode">
+          <option value="off">关闭（全部日期都显示）</option>
+          <option value="monthly">按月份（上个月及更早归档）</option>
+          <option value="days">按天数（多少天以前归档）</option>
+        </select>
+      </label>
+      <label>天数（选「按天数」才用）
+        <input type="number" id="arcDays" min="1" max="3650" step="1" placeholder="90">
+      </label>
+      <div class="tip" id="arcTip"></div>
+
       <h4>外观</h4>
       <label>主题
         <select id="themeMode">
@@ -343,6 +375,17 @@ button,input{font:inherit;color:inherit}
     </div>
   </div>
 </div>
+<div class="modal" id="archiveModal">
+  <div class="modal-box" style="width:min(620px,94vw)">
+    <div class="modal-head">
+      <b>归档管理</b>
+      <span class="muted" id="arcHint" style="font-size:12px;margin-left:8px"></span>
+      <button class="btn icon" id="closeArchive" style="margin-left:auto">✕</button>
+    </div>
+    <div id="archiveBody" class="modal-body"></div>
+  </div>
+</div>
+
 <div class="modal" id="ledgerModal">
   <div class="modal-box" style="max-width:760px">
     <div class="modal-head"><b>账本</b>
@@ -758,6 +801,159 @@ async function loadVoices(pick) {
 }
 $("#loadVoices").onclick = () => loadVoices($("#mossVoice").value);
 
+// ---------------------------------------------------------------- 归档管理
+// 归档 = 从日期列表隐藏（不搬数据）。彻底删除才是真删；收藏有快照，删了也在。
+let calDays = [];
+let calMonth = new Date();
+let calPick = "";
+
+async function openArchive() {
+  $("#archiveModal").classList.add("on");
+  $("#archiveBody").textContent = "读取中…";
+  await loadCalendar();
+  if (!calPick) {
+    const t = state.date ? new Date(state.date + "T00:00:00") : new Date();
+    calMonth = new Date(t.getFullYear(), t.getMonth(), 1);
+  }
+  renderCalendar();
+}
+
+async function loadCalendar() {
+  try {
+    const r = await (await fetch("/api/calendar")).json();
+    calDays = r.days || [];
+    $("#arcHint").textContent = r.mode === "off" ? "自动归档：关"
+      : r.mode === "monthly" ? `自动归档：按月份（≤ ${r.cutoff}）`
+        : `自动归档：≤ ${r.cutoff}`;
+  } catch (e) {
+    calDays = [];
+    toast("读取归档失败：" + ((e && e.message) || e), 4000);
+  }
+}
+
+function ymd(y, m, d) {
+  return `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+function renderCalendar() {
+  const y = calMonth.getFullYear(), m = calMonth.getMonth();
+  const byDay = new Map(calDays.map((d) => [d.day, d]));
+  const offset = (new Date(y, m, 1).getDay() + 6) % 7;      // 周一起
+  const total = new Date(y, m + 1, 0).getDate();
+  const t = new Date();
+  const todayStr = ymd(t.getFullYear(), t.getMonth(), t.getDate());
+  const cells = [];
+  for (let i = 0; i < offset; i++) cells.push(`<div class="d"></div>`);
+  for (let day = 1; day <= total; day++) {
+    const key = ymd(y, m, day);
+    const rec = byDay.get(key);
+    const cls = ["d"];
+    if (rec) cls.push(rec.archived ? "arch" : "has");
+    if (key === todayStr) cls.push("today");
+    if (key === calPick) cls.push("pick");
+    const cnt = rec ? (rec.archived ? "已归" : String(rec.count)) : "";
+    const dot = rec && rec.stars ? `<i class="dot" title="有收藏"></i>` : "";
+    cells.push(`<div class="${cls.join(" ")}" data-cal="${rec ? key : ""}">${day}${dot}`
+      + `${rec ? `<span class="cnt">${cnt}</span>` : ""}</div>`);
+  }
+  $("#archiveBody").innerHTML = `
+    <div class="calbar">
+      <button class="btn icon" id="calPrev" title="上个月">‹</button>
+      <b>${y} 年 ${m + 1} 月</b>
+      <button class="btn icon" id="calNext" title="下个月">›</button>
+      <span class="muted" style="margin-left:auto;font-size:11.5px">
+        实心=有数据 · 虚线=已归档 · 右上点=有收藏</span>
+    </div>
+    <div class="cal">
+      ${["一", "二", "三", "四", "五", "六", "日"].map((w) => `<div class="wd">${w}</div>`).join("")}
+      ${cells.join("")}
+    </div>
+    <div id="arcDet"></div>`;
+  $("#calPrev").onclick = () => { calMonth = new Date(y, m - 1, 1); renderCalendar(); };
+  $("#calNext").onclick = () => { calMonth = new Date(y, m + 1, 1); renderCalendar(); };
+  document.querySelectorAll("#archiveBody [data-cal]").forEach((el) => {
+    el.onclick = () => {
+      if (!el.dataset.cal) return;
+      calPick = el.dataset.cal;
+      document.querySelectorAll("#archiveBody [data-cal]")
+        .forEach((x) => x.classList.toggle("pick", x === el));
+      renderDet(byDay.get(calPick));
+    };
+  });
+  renderDet(byDay.get(calPick));
+}
+
+function renderDet(rec) {
+  const box = $("#arcDet");
+  if (!box) return;
+  if (!rec) {
+    box.innerHTML = `<div class="arcdet muted">点某一天看详情；没有数据的格子点不动</div>`;
+    return;
+  }
+  const st = rec.archived ? `已归档${rec.archived_at ? " · " + esc(rec.archived_at) : ""}` : "未归档";
+  box.innerHTML = `<div class="arcdet">
+    <span class="t">${esc(rec.day)}</span>
+    <span>${rec.count} 组</span>
+    <span>收藏 ${rec.stars}</span>
+    ${rec.backfill ? `<span>补抓</span>` : ""}
+    <span>${esc(st)}</span>
+    <span style="margin-left:auto;display:flex;gap:6px">
+      <button class="btn" id="arcOpenDay">去看</button>
+      ${rec.archived
+        ? `<button class="btn" id="arcRestore">恢复</button>`
+        : `<button class="btn" id="arcDo">归档</button>`}
+      <button class="btn" id="arcPurge">彻底删除</button>
+    </span></div>`;
+  $("#arcOpenDay").onclick = async () => { closeArchive(); await load(rec.day); };
+  if ($("#arcRestore")) $("#arcRestore").onclick = () => arcAct("restore", rec.day);
+  if ($("#arcDo")) $("#arcDo").onclick = () => arcAct("archive", rec.day);
+  $("#arcPurge").onclick = () => arcAct("purge", rec.day);
+}
+
+async function arcAct(action, day) {
+  const btn = action === "purge" ? $("#arcPurge")
+    : action === "archive" ? $("#arcDo") : $("#arcRestore");
+  // 不弹原生 confirm（WebView 里丑且会串到整页），改成"再点一次"自确认
+  if (action === "purge" && btn.dataset.arm !== "1") {
+    btn.dataset.arm = "1";
+    btn.textContent = "再点确认";
+    btn.style.borderColor = "var(--danger)";
+    setTimeout(() => {
+      if (btn.dataset.arm === "1") {
+        btn.dataset.arm = "";
+        btn.textContent = "彻底删除";
+        btn.style.borderColor = "";
+      }
+    }, 4000);
+    return;
+  }
+  const body = { action, days: [day] };
+  if (action === "purge") body.confirm = true;
+  try {
+    const r = await (await fetch("/api/archive", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    })).json();
+    if (!r.ok) { toast(r.error || "操作失败", 4000); return; }
+    if (action === "purge") {
+      toast(`已删除 ${r.items} 条` + (r.kept_stars ? `，保留 ${r.kept_stars} 条收藏` : ""), 4000);
+      calPick = "";
+    }
+    calDays = r.days || calDays;
+    renderCalendar();
+    load(state.date);
+  } catch (e) {
+    toast("操作失败：" + ((e && e.message) || e), 4000);
+  }
+}
+
+function closeArchive() { $("#archiveModal").classList.remove("on"); }
+$("#openArchive").onclick = openArchive;
+$("#closeArchive").onclick = closeArchive;
+$("#archiveModal").addEventListener("click", (e) => {
+  if (e.target === $("#archiveModal")) closeArchive();
+});
+
 // ---------------------------------------------------------------- 账本
 let ledgerToday = null;
 let ledgerDays = 30;
@@ -895,6 +1091,12 @@ $("#openSettings").onclick = async () => {
   $("#mossKey").value = "";
   $("#mossKey").placeholder = moss.api_key ? moss.api_key : "（未配置）";
   $("#mossCount").value = moss.day_count || 6;
+  const arc = cfg.archive || {};
+  $("#arcMode").value = arc.mode || "off";
+  $("#arcDays").value = arc.days || 90;
+  $("#arcTip").innerHTML = arc.mode === "off"
+    ? "关闭时所有日期都在日期列表里。归档只是从列表隐藏，<b>不删数据</b>；要真的删请去「归档」页。"
+    : `当前规则下，<b>≤ ${arc.cutoff || "—"}</b> 的日子会自动归档（抓取后和打开界面时各检查一次）。`;
   loadVoices(moss.voice_id || "");
   $("#setMsg").textContent = cfg._local_alive ? "本地模型在跑" : "本地模型未起（抓取时会自动拉起）";
   // 端点自检：指着本地却没开自动拉起 = 每次调用都先失败一次再回退云端
@@ -998,6 +1200,7 @@ $("#saveSettings").onclick = async () => {
     moss: { api_key: $("#mossKey").value.trim(), voice_id: $("#mossVoice").value,
             day_count: Number($("#mossCount").value) || 6 },
     dedupe: { cross_day: $("#crossDay").checked },
+    archive: { mode: $("#arcMode").value, days: Number($("#arcDays").value) || 90 },
   };
   const r = await (await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
   $("#dsKey").value = "";
