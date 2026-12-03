@@ -61,11 +61,12 @@ select:focus{outline:none;border-color:var(--accent)}
 .arcdet{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding:9px 11px;
   border:1px solid var(--line);border-radius:6px;font-size:12.5px;color:var(--ink-soft)}
 .arcdet .t{color:var(--ink);font-weight:600}
-.menu.cs > .btn{width:100%;display:flex;justify-content:space-between;align-items:center;
-  gap:8px;text-align:left;font-weight:400}
+.menu.cs{display:inline-block;max-width:100%}
+.menu.cs > .btn{width:auto;min-width:92px;max-width:100%;display:flex;justify-content:space-between;
+  align-items:center;gap:8px;text-align:left;font-weight:400}
 .menu.cs > .btn::after{content:"";flex:0 0 auto;width:0;height:0;opacity:.55;
   border-left:4px solid transparent;border-right:4px solid transparent;border-top:5px solid currentColor}
-.menu.cs .menu-list{left:0;right:0;min-width:0}
+.menu.cs .menu-list{left:0;right:auto;min-width:100%;width:max-content;max-width:min(320px,90vw)}
 .native-hidden{display:none}
 #catBtn{max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 html{scrollbar-color:var(--line) transparent;scrollbar-width:thin}
@@ -237,6 +238,9 @@ button,input{font:inherit;color:inherit}
 .set-nav-i:hover{background:var(--hover);color:var(--ink)}
 .set-nav-i.on{background:var(--accent-soft);color:var(--accent);font-weight:600}
 .set-pane{max-height:min(56vh,470px);overflow:auto;padding-right:6px;overscroll-behavior:contain}
+/* 弹窗宽度写死，不让某一栏的长路径/长 URL 把它撑开 */
+#settingsModal .modal-box{width:680px;max-width:94vw}
+#srcList{max-width:100%;overflow-x:auto}
 .set-sec{display:none}
 .set-sec.on{display:block}
 .fgrp{font-size:12px;letter-spacing:.08em;color:var(--weak);margin:14px 0 6px}
@@ -316,7 +320,7 @@ button,input{font:inherit;color:inherit}
   <button class="btn icon" id="ttsClose" title="关闭">✕</button>
 </div>
 <div class="modal" id="settingsModal">
-  <div class="modal-box" style="width:min(680px,94vw)">
+  <div class="modal-box">
     <div class="modal-head"><b>设置</b><span class="spacer"></span>
       <button class="btn icon" id="closeSettings">✕</button></div>
     <div class="modal-body">
@@ -396,9 +400,10 @@ button,input{font:inherit;color:inherit}
             <div class="frow"><span class="flab">音色</span>
               <span class="fctl"><select id="mossVoice"><option value="">（未选）</option></select>
                 <button class="btn" id="loadVoices">刷新</button></span></div>
-            <label class="fcheck"><input type="checkbox" id="mossAll"> 念全部（不限制条数）</label>
             <div class="frow" id="mossCountRow"><span class="flab">每天念几条</span>
-              <span class="fctl"><input id="mossCount" type="number" min="1" max="15" value="6"></span></div>
+              <span class="fctl"><input id="mossCount" type="number" min="1" max="15" value="6">
+                <label class="fcheck" style="padding:0;white-space:nowrap">
+                  <input type="checkbox" id="mossAll"> 念全部</label></span></div>
             <div class="fhint">按字符计费（¥1.20/万字符），一轮整天播报约两分钱；音频缓存在 data/audio。</div>
           </div>
 
@@ -1214,7 +1219,7 @@ function renderSources() {
   const box = $("#srcList");
   const opts = (CATS.length ? CATS : ["科技"]);
   box.innerHTML = srcData.map((x, i) => `
-    <div class="catrow" style="display:grid;grid-template-columns:1.1fr 2fr .8fr auto;gap:6px;align-items:center">
+    <div class="catrow" style="display:grid;grid-template-columns:minmax(80px,1.1fr) minmax(120px,2fr) 100px auto;gap:6px;align-items:center">
       <input data-src="name" data-i="${i}" value="${esc(x.name || "")}" placeholder="名称" style="background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:4px 6px;color:var(--ink)">
       <input data-src="url" data-i="${i}" value="${esc(x.url || "")}" placeholder="RSS / 搜索 URL" style="background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:4px 6px;color:var(--ink)">
       <select data-src="category" data-i="${i}" style="background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:4px;color:var(--ink)">
@@ -1346,7 +1351,7 @@ $("#arcMode").addEventListener("change", syncArchiveRows);
 function syncVoiceRows() {
   const all = $("#mossAll").checked;
   $("#mossCount").disabled = all;
-  $("#mossCountRow").style.opacity = all ? ".45" : "";
+  $("#mossCount").style.opacity = all ? ".45" : "";
 }
 $("#mossAll").addEventListener("change", syncVoiceRows);
 
