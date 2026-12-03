@@ -56,6 +56,9 @@ def search_context(item: dict, cfg: dict, query: str | None = None) -> list[dict
             base.rstrip("/") + "/v1/tools/search",
             {"query": query, "count": 6, "need_content": True},
             {"Authorization": "Bearer " + key}, 40)
+        # 深挖每点一次 = 1 次搜索（按次计费）；原来这里完全不记账，等于白搜
+        import ledger as _ledger
+        _ledger.record("deepseek_search", "deepen.search", "deepseek-search", calls=1)
     except Exception as exc:  # noqa: BLE001
         intel.log(f"[deepen] search failed: {type(exc).__name__}: {exc}")
         return []

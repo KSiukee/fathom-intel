@@ -610,7 +610,7 @@ def fetch_search(src: dict, cfg: dict) -> list[dict]:
     # 所以必须单独记账——不然它是"最大的开销，也是唯一看不见的"。
     ok_n = sum(1 for _kw, data in results if data)
     if ok_n:
-        ledger.record("moss_search", "search", "deepseek-search", calls=ok_n)
+        ledger.record("deepseek_search", "search", "deepseek-search", calls=ok_n)
     for kw, data in results:
         if not data:
             continue

@@ -77,6 +77,9 @@
     },
     "moss_search": {
       "per_call": 0.012
+    },
+    "deepseek_search": {
+      "per_call": 0.012
     }
   },
   "fetch": {

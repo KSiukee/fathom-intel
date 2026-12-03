@@ -31,7 +31,10 @@ DEFAULT_PRICES = {
     "deepseek": {"in_per_m": 0.5, "out_per_m": 2.0, "cache_in_per_m": 0.1},
     "moss_tts": {"per_10k_chars": 1.20},
     "moss_live": {"per_minute": 0.15},
-    "moss_search": {"per_call": 0.012},
+    # 搜索打的是 DeepSeek 的 /v1/tools/search，不是 MOSS 的（原来名字起错了）。
+    # 单价是**占位值**：请按 DeepSeek 账单核对 config.prices.deepseek_search.per_call。
+    "deepseek_search": {"per_call": 0.012},
+    "moss_search": {"per_call": 0.012},      # 老账本兼容：早期行用的是这个名字
 }
 
 
@@ -66,7 +69,7 @@ def cost_of(row: dict, price: dict) -> float:
             return int(row.get("chars") or 0) / 10000.0 * float(spec.get("per_10k_chars", 0))
         if p == "moss_live":
             return float(row.get("seconds") or 0) / 60.0 * float(spec.get("per_minute", 0))
-        if p == "moss_search":
+        if p in ("deepseek_search", "moss_search"):
             return int(row.get("calls") or 0) * float(spec.get("per_call", 0))
     except (TypeError, ValueError):
         return 0.0
