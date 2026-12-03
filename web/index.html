@@ -224,6 +224,29 @@ button,input{font:inherit;color:inherit}
 .modal-foot{display:flex;align-items:center;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
 .muted{color:var(--weak);font-size:12px}
 .toast{position:fixed;right:18px;bottom:18px;background:var(--paper);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:4px;padding:9px 14px;box-shadow:0 6px 18px var(--shadow);font-size:12.5px;display:none}
+.set-body{display:grid;grid-template-columns:116px minmax(0,1fr);gap:14px;min-height:340px}
+.set-nav{display:flex;flex-direction:column;gap:2px;padding-right:12px;border-right:1px solid var(--line)}
+.set-nav-i{padding:7px 10px;border:0;border-radius:6px;background:none;color:var(--ink-soft);
+  font:inherit;font-size:13px;text-align:left;cursor:pointer}
+.set-nav-i:hover{background:var(--hover);color:var(--ink)}
+.set-nav-i.on{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.set-pane{max-height:min(56vh,470px);overflow:auto;padding-right:6px;overscroll-behavior:contain}
+.set-sec{display:none}
+.set-sec.on{display:block}
+.fgrp{font-size:12px;letter-spacing:.08em;color:var(--weak);margin:14px 0 6px}
+.set-sec > .fgrp:first-child{margin-top:2px}
+.frow{display:grid;grid-template-columns:92px minmax(0,1fr);align-items:center;gap:10px;padding:5px 0}
+.frow.top{align-items:start}
+.flab{font-size:12.5px;color:var(--weak)}
+.fctl{display:flex;gap:6px;align-items:center;min-width:0}
+.fctl > input,.fctl > select{flex:1;min-width:0}
+.fctl > input[type=number]{flex:0 0 96px}
+.fhint{font-size:12px;line-height:1.65;color:var(--weak);margin:0 0 6px}
+.fcheck{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--ink-soft);
+  padding:5px 0;cursor:pointer}
+.fcheck input{accent-color:var(--accent)}
+/* 通用 .modal-body label 是竖排的（标签在上），勾选行得横排——优先级要压过它 */
+.modal-body label.fcheck{flex-direction:row;align-items:center;margin:0;color:var(--ink-soft);font-size:12.5px}
 </style>
 </head>
 <body>
@@ -287,98 +310,129 @@ button,input{font:inherit;color:inherit}
   <button class="btn icon" id="ttsClose" title="关闭">✕</button>
 </div>
 <div class="modal" id="settingsModal">
-  <div class="modal-box">
-    <div class="modal-head"><b>设置</b><span class="spacer"></span><button class="btn icon" id="closeSettings">✕</button></div>
+  <div class="modal-box" style="width:min(680px,94vw)">
+    <div class="modal-head"><b>设置</b><span class="spacer"></span>
+      <button class="btn icon" id="closeSettings">✕</button></div>
     <div class="modal-body">
-      <h4>DeepSeek（搜索 + 在线 LLM）</h4>
-      <label>API Key <input id="dsKey" type="password" placeholder="sk-...（保存后显示 ****）"></label>
-      <div class="row2">
-        <label>Base URL <input id="dsBase" placeholder="https://api.deepseek.com"></label>
-        <label>模型
-          <span style="display:flex;gap:6px">
-            <input id="dsModel" placeholder="deepseek-flash" style="flex:1">
-            <button class="btn" id="detectModels" style="padding:2px 8px">检测</button>
-          </span>
-          <select id="dsModelList" style="display:none;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:5px;color:var(--ink)"></select>
-        </label>
-      </div>
-      <label class="check"><input type="checkbox" id="onlineEnabled"> 深挖时用在线 LLM（否则用本地）</label>
+      <div class="set-body">
+        <div class="set-nav" id="setNav">
+          <button class="set-nav-i on" data-sec="model">模型</button>
+          <button class="set-nav-i" data-sec="fetch">抓取</button>
+          <button class="set-nav-i" data-sec="voice">语音</button>
+          <button class="set-nav-i" data-sec="archive">归档</button>
+          <button class="set-nav-i" data-sec="look">外观</button>
+          <button class="set-nav-i" data-sec="src">信源</button>
+        </div>
+        <div class="set-pane" id="setPane">
 
-      <h4>本地模型（翻译 / 判别 / 深挖）</h4>
-      <label>llama-server 路径 <input id="lmExe" placeholder="D:/.../llama-server.exe"></label>
-      <label>模型文件 <input id="lmModel" placeholder="D:/.../*.gguf"></label>
-      <div class="row3">
-        <label>端口 <input id="lmPort" type="number"></label>
-        <label>上下文 <input id="lmCtx" type="number"></label>
-        <label>GPU 层 <input id="lmNgl" type="number"></label>
-      </div>
-      <label class="check"><input type="checkbox" id="lmNoThink"> 关闭思考（Qwen3 必开，不然翻译慢 4 倍）</label>
-      <label class="check"><input type="checkbox" id="lmAutoStart"> 抓取时自动拉起本地模型（低配机器可关，全程走云端）</label>
-      <div class="tip" id="localWarn"></div>
+          <div class="set-sec on" data-sec="model">
+            <div class="fgrp">DeepSeek（搜索 + 在线 LLM）</div>
+            <div class="frow"><span class="flab">API Key</span>
+              <span class="fctl"><input id="dsKey" type="password" placeholder="sk-…（保存后显示 ****）"></span></div>
+            <div class="frow"><span class="flab">Base URL</span>
+              <span class="fctl"><input id="dsBase" placeholder="https://api.deepseek.com"></span></div>
+            <div class="frow"><span class="flab">模型</span>
+              <span class="fctl"><input id="dsModel" placeholder="deepseek-flash">
+                <button class="btn" id="detectModels">检测</button></span></div>
+            <div class="frow"><span class="flab"></span>
+              <span class="fctl"><select id="dsModelList" style="display:none"></select></span></div>
+            <label class="fcheck"><input type="checkbox" id="onlineEnabled"> 深挖时用在线 LLM（否则用本地）</label>
 
-      <h4>处理档位 <span class="muted">（每批判几条）</span></h4>
-      <div class="seg" id="batchSeg">
-        <button class="btn" data-preset="stable">稳定档</button>
-        <button class="btn" data-preset="fast">快速档</button>
-      </div>
-      <div class="muted" id="batchHint" style="margin-top:4px"></div>
+            <div class="fgrp">本地模型（翻译 / 判别 / 深挖）</div>
+            <div class="frow"><span class="flab">llama-server</span>
+              <span class="fctl"><input id="lmExe" placeholder="D:/…/llama-server.exe"></span></div>
+            <div class="frow"><span class="flab">模型文件</span>
+              <span class="fctl"><input id="lmModel" placeholder="D:/…/*.gguf"></span></div>
+            <div class="frow"><span class="flab">端口</span>
+              <span class="fctl"><input id="lmPort" type="number"></span></div>
+            <div class="frow"><span class="flab">上下文</span>
+              <span class="fctl"><input id="lmCtx" type="number"></span></div>
+            <div class="frow"><span class="flab">GPU 层</span>
+              <span class="fctl"><input id="lmNgl" type="number"></span></div>
+            <label class="fcheck"><input type="checkbox" id="lmNoThink"> 关闭思考（Qwen3 必开，不然翻译慢 4 倍）</label>
+            <label class="fcheck"><input type="checkbox" id="lmAutoStart"> 抓取时自动拉起本地模型</label>
+            <div class="tip" id="localWarn"></div>
+          </div>
 
-      <h4>判别阈值</h4>
-      <div class="row3">
-        <label>新鲜 ≥ <input id="judgeFresh" type="number" min="1" max="5"></label>
-        <label>可信 ≥ <input id="judgeCred" type="number" min="1" max="5"></label>
-        <label class="check"><input type="checkbox" id="judgeDrop"> 丢掉非新闻</label>
-      <label class="check"><input type="checkbox" id="strictMode"> 严格模式（时效≥4、可信≥3、只留一手/媒体）</label>
-      <label class="check"><input type="checkbox" id="crossDay"> 跨天去重（过去 7 天出现过的跳过）</label>
-      </div>
+          <div class="set-sec" data-sec="fetch">
+            <div class="fgrp">处理档位（每批判几条）</div>
+            <div class="seg" id="batchSeg">
+              <button class="btn" data-preset="stable">稳定档</button>
+              <button class="btn" data-preset="fast">快速档</button>
+            </div>
+            <div class="fhint" id="batchHint" style="margin-top:6px"></div>
 
-      <h4>语音播报 <span class="muted">（可选：没填 MOSS key 就不启用）</span></h4>
-      <label>MOSS API Key <input id="mossKey" placeholder="（未配置）"></label>
-      <div class="row3">
-        <label>音色 <select id="mossVoice"><option value="">（未选）</option></select></label>
-        <label>每天念几条 <input id="mossCount" type="number" min="1" max="15" value="6"></label>
-        <label>音色列表 <button class="btn" id="loadVoices" style="padding:2px 8px">刷新</button></label>
-      </div>
+            <div class="fgrp">判别阈值</div>
+            <div class="frow"><span class="flab">新鲜 ≥</span>
+              <span class="fctl"><input id="judgeFresh" type="number" min="1" max="5"></span></div>
+            <div class="frow"><span class="flab">可信 ≥</span>
+              <span class="fctl"><input id="judgeCred" type="number" min="1" max="5"></span></div>
+            <label class="fcheck"><input type="checkbox" id="judgeDrop"> 丢掉非新闻</label>
+            <label class="fcheck"><input type="checkbox" id="strictMode"> 严格模式（时效≥4、可信≥3、只留一手/媒体）</label>
+            <label class="fcheck"><input type="checkbox" id="crossDay"> 跨天去重（过去 7 天出现过的跳过）</label>
+          </div>
 
-      <h4>归档</h4>
-      <label>自动归档
-        <select id="arcMode">
-          <option value="off">关闭（全部日期都显示）</option>
-          <option value="monthly">按月份（上个月及更早归档）</option>
-          <option value="days">按天数（多少天以前归档）</option>
-        </select>
-      </label>
-      <label>天数（选「按天数」才用）
-        <input type="number" id="arcDays" min="1" max="3650" step="1" placeholder="90">
-      </label>
-      <div class="tip" id="arcTip"></div>
+          <div class="set-sec" data-sec="voice">
+            <div class="fgrp">语音播报（没填 MOSS key 就不启用）</div>
+            <div class="frow"><span class="flab">MOSS Key</span>
+              <span class="fctl"><input id="mossKey" placeholder="（未配置）"></span></div>
+            <div class="frow"><span class="flab">音色</span>
+              <span class="fctl"><select id="mossVoice"><option value="">（未选）</option></select>
+                <button class="btn" id="loadVoices">刷新</button></span></div>
+            <div class="frow"><span class="flab">每天念几条</span>
+              <span class="fctl"><input id="mossCount" type="number" min="1" max="15" value="6"></span></div>
+            <div class="fhint">按字符计费（¥1.20/万字符），一轮整天播报约两分钱；音频缓存在 data/audio。</div>
+          </div>
 
-      <h4>外观</h4>
-      <label>主题
-        <select id="themeMode">
-          <option value="system">跟随系统</option>
-          <option value="light">浅色</option>
-          <option value="dark">深色</option>
-        </select>
-      </label>
+          <div class="set-sec" data-sec="archive">
+            <div class="fgrp">自动归档</div>
+            <div class="frow"><span class="flab">规则</span>
+              <span class="fctl"><select id="arcMode">
+                <option value="off">关闭（全部日期都显示）</option>
+                <option value="monthly">按月份（上个月及更早归档）</option>
+                <option value="days">按天数（多少天以前归档）</option>
+              </select></span></div>
+            <div class="frow"><span class="flab">天数</span>
+              <span class="fctl"><input type="number" id="arcDays" min="1" max="3650" step="1" placeholder="90"></span></div>
+            <div class="tip" id="arcTip"></div>
+            <div class="fhint">归档只是把老日期从左侧列表藏起来，<b>不删数据</b>；要真删去左栏「归档」页。</div>
+          </div>
 
-      <h4>信源 <span class="muted">（RSS 可分配大类）</span></h4>
-      <div id="srcList"></div>
-      <div style="display:flex;gap:8px;margin-top:6px">
-        <button class="btn" id="addSrc">加一条</button>
-        <button class="btn" id="saveSrc">保存信源</button>
+          <div class="set-sec" data-sec="look">
+            <div class="fgrp">主题</div>
+            <div class="frow"><span class="flab">配色</span>
+              <span class="fctl"><select id="themeMode">
+                <option value="system">跟随系统</option>
+                <option value="light">浅色</option>
+                <option value="dark">深色</option>
+              </select></span></div>
+            <div class="fhint">选「跟随系统」时，系统换深浅色会实时跟着换。</div>
+          </div>
+
+          <div class="set-sec" data-sec="src">
+            <div class="fgrp">信源（RSS 可分配大类）</div>
+            <div id="srcList"></div>
+            <div style="display:flex;gap:8px;margin-top:8px">
+              <button class="btn" id="addSrc">加一条</button>
+              <button class="btn" id="saveSrc">保存信源</button>
+            </div>
+            <div class="fhint" style="margin-top:6px">信源单独保存，跟下面那颗「保存」互不影响。</div>
+          </div>
+
+        </div>
       </div>
     </div>
     <div class="modal-foot">
       <span id="setMsg" class="muted"></span><span class="spacer"></span>
       <button class="btn" id="testLocal">测试本地</button>
       <button class="btn" id="testSearch">测试搜索</button>
-      <button class="btn" id="testChat">测试在线 LLM</button>
-      <button class="btn" id="stopModel" style="display:none">停止本地模型</button>
+      <button class="btn" id="testChat">测试在线</button>
+      <button class="btn" id="stopModel" style="display:none">停止本地</button>
       <button class="btn primary" id="saveSettings">保存</button>
     </div>
   </div>
 </div>
+
 <div class="modal" id="archiveModal">
   <div class="modal-box" style="width:min(620px,94vw)">
     <div class="modal-head">
@@ -1189,6 +1243,18 @@ async function detectModels() {
 $("#detectModels").onclick = detectModels;
 $("#dsKey").addEventListener("blur", () => { if ($("#dsKey").value.trim()) detectModels(); });
 $("#dsModelList").onchange = (e) => { $("#dsModel").value = e.target.value; };
+
+// 设置：左列选分类，右列只显示那一类（设置项一多，摊成一长列就没法看了）
+function setSettingsSection(sec) {
+  document.querySelectorAll("#setNav .set-nav-i")
+    .forEach((b) => b.classList.toggle("on", b.dataset.sec === sec));
+  document.querySelectorAll("#setPane .set-sec")
+    .forEach((s) => s.classList.toggle("on", s.dataset.sec === sec));
+  $("#setPane").scrollTop = 0;
+}
+document.querySelectorAll("#setNav .set-nav-i").forEach((b) => {
+  b.onclick = () => setSettingsSection(b.dataset.sec);
+});
 
 $("#saveSettings").onclick = async () => {
   const body = {
