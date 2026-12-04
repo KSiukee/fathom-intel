@@ -329,8 +329,6 @@ def main():
     return 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
 
 # ── 翻译缓存（#14 成本）：同一条不重翻，改过标题就重翻
 import tempfile as _tf
@@ -350,9 +348,6 @@ try:
 finally:
     intel.DATA_DIR = _old_dir
 
-print()
-print(f"FAILED {len(FAIL)}: {FAIL}" if FAIL else "ALL PASS")
-raise SystemExit(1 if FAIL else 0)
 
 # ── #14：第二轮翻译应当**一次调用都不发**（命中缓存）
 _tmp2 = _P(_tf.mkdtemp(prefix="fathom_tr2_"))
@@ -381,6 +376,43 @@ try:
 finally:
     intel.DATA_DIR = _old2
 
+# ── #33 头-中-尾采样
+_short = "一句话"
+ck("短文本原样返回", intel.sample_text(_short, 320) == _short)
+_long = "开头。" + "中间。" * 80 + "结论在这里。"
+_s = intel.sample_text(_long, 120)
+ck("采样保住开头", _s.startswith("开头。"), _s[:20])
+ck("采样保住结论（这正是 [:N] 会丢的）", "结论在这里" in _s, _s[-20:])
+ck("采样有省略标记", " … " in _s)
+ck("预算极小不崩", len(intel.sample_text(_long, 50)) == 50)
+
+# ── #32 分类软配额
+def _mk(src, n=1):
+    return [{"source": src, "title": f"{src}{i}", "url": f"https://x/{src}/{i}",
+             "summary": "s", "tier": 2, "published": "2026-12-04", "ts": 1764800000,
+             "lang": "en"} for i in range(n)]
+
+_srcs = ([{"name": f"p{i}", "category": "摄影"} for i in range(8)]
+         + [{"name": f"t{i}", "category": "科技"} for i in range(12)])
+_cfg = {"max_items": 20, "per_source": 8, "category_quota": {"*": 0.7, "摄影": 0.45}}
+_scored = ([(10.0, _mk(f"p{i}")) for i in range(8)]
+           + [(9.0, _mk(f"t{i}")) for i in range(12)])
+_picked = intel.pick_groups(_scored, _srcs, _cfg)
+_cats = {}
+for g in _picked:
+    _cats[g[0]["source"][0]] = _cats.get(g[0]["source"][0], 0) + 1
+ck("摄影被压到 45% 以内", _cats.get("p", 0) <= 9, _cats)
+ck("总数仍然凑满", len(_picked) == 20, len(_picked))
+ck("科技把名额补齐", _cats.get("t", 0) == 12, _cats)
+
+# 只有一类有货 → 配额不许把要闻饿死
+_only = [(9.0, _mk(f"t{i}")) for i in range(12)]
+_p2 = intel.pick_groups(_only, [{"name": f"t{i}", "category": "科技"} for i in range(12)],
+                        {"max_items": 10, "per_source": 8, "category_quota": {"*": 0.7}})
+ck("单类有货时补满到上限", len(_p2) == 10, len(_p2))
+
 print()
 print(f"FAILED {len(FAIL)}: {FAIL}" if FAIL else "ALL PASS")
 raise SystemExit(1 if FAIL else 0)
+
+main()

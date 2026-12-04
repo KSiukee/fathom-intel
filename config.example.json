@@ -26,7 +26,8 @@
     "min_fresh": 3,
     "min_credible": 2,
     "drop_non_news": true,
-    "strict": false
+    "strict": false,
+    "summary_chars": 320
   },
   "deepseek": {
     "api_key": "",
@@ -91,5 +92,9 @@
   },
   "network": {
     "proxy": ""
+  },
+  "category_quota": {
+    "*": 0.7,
+    "摄影": 0.45
   }
 }

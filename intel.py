@@ -362,6 +362,24 @@ def llm_endpoint(cfg: dict, purpose: str = "") -> dict:
     return resolve_key(cfg.get("translate", {}), cfg)
 
 
+def sample_text(text: str, budget: int) -> str:
+    """长文别只留开头：结论经常在最后一两段，`[:N]` 会把它切掉。
+
+    超出预算时取「开头 + 中段片段 + 结尾」，中间用 … 标明省略。
+    短文本原样返回（绝大多数摘要都走这条）。
+    """
+    t = " ".join((text or "").split())
+    if len(t) <= budget:
+        return t
+    if budget < 120:
+        return t[:budget]
+    head = int(budget * 0.45)
+    tail = int(budget * 0.35)
+    mid = max(20, budget - head - tail)
+    m0 = max(head, len(t) // 2 - mid // 2)
+    return t[:head] + " … " + t[m0:m0 + mid] + " … " + t[-tail:]
+
+
 def clean_md(text: str) -> str:
     text = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1", text or "")
     return re.sub(r"\s+", " ", text).strip()
@@ -1072,6 +1090,63 @@ def batch_size(value, default: int, total: int) -> int:
     return max(1, min(n, total)) if total else n
 
 
+def pick_groups(scored: list[tuple[float, list[dict]]],
+                sources: list[dict], cfg: dict) -> list[list[dict]]:
+    """从已排序的组里挑要闻：每源配额 + 每类软配额。
+
+    类配额是**软**的——先按配额挑，若某类今天没货导致没凑满，
+    再补满（不然"摄影没新闻"会白空一半名额）。
+    """
+    quota = int(cfg.get("per_source", 8))
+    cap = int(cfg["max_items"])
+    # 分类组配额：不让某一类把要闻吃满（8 个摄影源 vs 12 个科技源就是这种局面）。
+    # 值可以是比例（0~1，按 max_items 折算）或绝对条数。
+    cat_of = {s.get("name"): (s.get("category") or "") for s in sources}
+    raw_cq = cfg.get("category_quota") or {}
+    default_cq = raw_cq.get("*", 0.7) if isinstance(raw_cq, dict) else 0.7
+
+    def _cap_of(cat: str) -> int:
+        v = (raw_cq.get(cat, default_cq) if isinstance(raw_cq, dict) else default_cq)
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return cap
+        return max(1, int(v * cap)) if 0 < v <= 1 else max(1, int(v))
+
+    picked, counts, cat_counts = [], {}, {}
+    # 第一趟：遵守每源配额 + 每类配额
+    for sc, g in scored:
+        src = g[0]["source"]
+        cat = cat_of.get(src, "")
+        if counts.get(src, 0) >= quota:
+            continue
+        if cat and cat_counts.get(cat, 0) >= _cap_of(cat):
+            continue
+        picked.append(g)
+        counts[src] = counts.get(src, 0) + 1
+        cat_counts[cat] = cat_counts.get(cat, 0) + 1
+        if len(picked) >= cap:
+            break
+    # 第二趟：**配额是软的**——若某类没货导致没凑满，用剩余条目补满，
+    # 不然"摄影今天没新闻"会白白空掉一半名额。
+    if len(picked) < cap:
+        taken = {id(g) for g in picked}
+        for sc, g in scored:
+            if len(picked) >= cap:
+                break
+            if id(g) in taken:
+                continue
+            src = g[0]["source"]
+            if counts.get(src, 0) >= quota:
+                continue
+            picked.append(g)
+            counts[src] = counts.get(src, 0) + 1
+    groups = picked
+    log(f"[select] 选中 {len(groups)} 组；分类分布 "
+        + "、".join(f"{k or '未分类'}={v}" for k, v in sorted(cat_counts.items(), key=lambda x: -x[1])))
+    return groups
+
+
 def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]], str]:
     """本地模型判时效/可信/是否新闻；结果缓存 7 天。失败时原样返回（不拦流程）。"""
     jcfg = cfg.get("judge", {})
@@ -1103,7 +1178,9 @@ def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]
 
     def one_batch(chunk: list[dict]) -> list[dict]:
         nonlocal cloud_batches
-        rows = [{"i": k, "title": it["title"][:120], "summary": it["summary"][:200],
+        _budget = int(cfg.get("judge", {}).get("summary_chars") or 320)
+        rows = [{"i": k, "title": it["title"][:120],
+                 "summary": sample_text(it["summary"], _budget),
                  "source": it["source"], "tier": it["tier"],
                  "published": it["published"][:10]} for k, it in enumerate(chunk)]
         prompt = (
@@ -1303,7 +1380,8 @@ def maybe_translate(clusters: list[list[dict]], cfg: dict) -> tuple[dict[str, di
     fresh: dict[str, dict] = {}
 
     if todo_idx:
-        pairs = [(targets[i]["title"], targets[i]["summary"][:300]) for i in todo_idx]
+        pairs = [(targets[i]["title"], sample_text(targets[i]["summary"], 300))
+                 for i in todo_idx]
         got = translate_texts(pairs, tr)
         online = online_endpoint(cfg, think=False)   # 补漏也关思考（抽取任务）
         if online:
@@ -1733,17 +1811,7 @@ def run(args: argparse.Namespace) -> int:
         best = max(score_item(i, len(group), keywords, now) for i in group)
         scored.append((best, group))
     scored.sort(key=lambda x: -x[0])
-    quota = int(cfg.get("per_source", 8))
-    picked, counts = [], {}
-    for sc, g in scored:
-        src = g[0]["source"]
-        if counts.get(src, 0) >= quota:
-            continue
-        picked.append(g)
-        counts[src] = counts.get(src, 0) + 1
-        if len(picked) >= cfg["max_items"]:
-            break
-    groups = picked
+    groups = pick_groups(scored, sources, cfg)
     _stage("prep", 1, 1)
 
     kw_alerts = sorted({k for g in groups for i in g for k in keyword_hits(i, keywords)})
