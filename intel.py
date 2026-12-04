@@ -2120,7 +2120,17 @@ def run(args: argparse.Namespace) -> int:
 
 
 def selftest() -> int:
-    """离线自检：解析、聚类、打分、渲染、翻译 JSON 解析。"""
+    """离线自检：解析、聚类、打分、渲染、翻译 JSON 解析、**版本号与 CHANGELOG 对齐**。"""
+    # 发版忘写 CHANGELOG 已经犯过三次，交给自检挡
+    try:
+        ver = (ROOT / "version.py").read_text(encoding="utf-8")
+        ver = re.search(r'VERSION\s*=\s*"([^"]+)"', ver).group(1)
+        changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert f"## {ver}" in changelog, f"CHANGELOG.md 里没有 ## {ver} 这一节"
+    except AssertionError:
+        raise
+    except (OSError, AttributeError) as exc:
+        log(f"[selftest] 跳过版本/CHANGELOG 检查：{type(exc).__name__}")
     src = {"name": "测试源", "tier": 1, "lang": "zh"}
     items = [
         make_item(src, "OpenAI 发布新模型", "https://a.example/1", "摘要一", "2026-11-10T08:00:00Z"),
