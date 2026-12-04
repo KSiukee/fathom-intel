@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -1131,6 +1132,12 @@ class Handler(BaseHTTPRequestHandler):
         if not self._post_ok():
             self.send_json({"ok": False, "error": "拒绝跨站请求"}, 403)
             return
+        if self.path == "/api/quit":
+            # 绿色版：关窗口不等于退出，这里给一个明确的退出口（否则只能进任务管理器）
+            self.send_json({"ok": True})
+            threading.Thread(target=lambda: (time.sleep(0.4), os._exit(0)),
+                             daemon=True).start()
+            return
         if self.path == "/api/deepen":
             body = self._body()
             try:
@@ -1335,6 +1342,84 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
 
+WINDOW_TITLE_PREFIX = "Fathom ·"          # 简报窗口的标题长这样，别用裸 "Fathom"（会误伤 DSH）
+WINDOW_TITLE_DENY = ("deepseek harness", "harness")
+MUTEX_NAME = "Local\\Fathom_single_instance"
+_mutex_handle = None      # 必须保住引用，否则 GC 掉 = 互斥量释放
+
+
+def _win32_single_instance() -> bool:
+    """拿到实例锁返回 True；已经有别的实例在跑返回 False。非 Windows 一律 True。"""
+    global _mutex_handle
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        h = kernel32.CreateMutexW(None, False, MUTEX_NAME)
+        if not h:
+            return True                      # 建不出来就别拦着，宁可多开也别起不来
+        _mutex_handle = h
+        return ctypes.get_last_error() != 183   # 183 = ERROR_ALREADY_EXISTS
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _find_window() -> int:
+    """找标题里带 Fathom 的顶层窗口（Edge 应用窗口就是它）。0 = 没找到。"""
+    if os.name != "nt":
+        return 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        found = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def cb(hwnd, _lp):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            n = user32.GetWindowTextLengthW(hwnd)
+            if n <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(n + 1)
+            user32.GetWindowTextW(hwnd, buf, n + 1)
+            title = buf.value.strip()
+            low = title.lower()
+            if (title.startswith(WINDOW_TITLE_PREFIX)
+                    and not any(d in low for d in WINDOW_TITLE_DENY)):
+                found.append(hwnd)
+                return False                 # 找到一个就够
+            return True
+
+        user32.EnumWindows(cb, 0)
+        return found[0] if found else 0
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _focus_window(hwnd: int) -> bool:
+    if not hwnd:
+        return False
+    try:
+        import ctypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.ShowWindow(hwnd, 9)            # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def focus_or_open(url: str) -> None:
+    """已有窗口就前置，没有才新开——否则每双击一次就多一个窗口。"""
+    if _focus_window(_find_window()):
+        return
+    open_window(url)
+
+
 def open_window(url: str) -> None:
     """优先用 Edge 的应用窗口（看起来像桌面软件），没有就用默认浏览器。"""
     candidates = [
@@ -1392,11 +1477,14 @@ def main() -> int:
         print(f"[fetch] 结束，用时 {STATE.get('took')}s" + (f"；错误：{err}" if err else ""))
         return 1 if err else 0
     url = f"http://127.0.0.1:{PORT}/"
+    if not _win32_single_instance():
+        # 已有实例在跑：把它的窗口叫到前面；找不到窗口（服务在跑但窗口被关了）才新开
+        focus_or_open(url)
+        return 0
     try:
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     except OSError:
-        # 已经有一个实例在跑：只开窗口，不再起第二个服务
-        open_window(url)
+        focus_or_open(url)
         return 0
     print(f"Fathom GUI：{url}")
     threading.Thread(target=lambda: (time.sleep(0.6), open_window(url)), daemon=True).start()

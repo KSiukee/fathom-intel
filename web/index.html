@@ -454,6 +454,8 @@ button,input{font:inherit;color:inherit}
     <div class="modal-foot">
       <span id="setMsg" class="muted"></span><span class="spacer"></span>
       <span class="muted" id="autoSaveHint">改动会自动保存</span>
+      <button class="btn" id="quitApp" style="margin-left:10px"
+              title="关掉后台服务（绿色版不常驻）">退出程序</button>
     </div>
   </div>
 </div>
@@ -1266,6 +1268,16 @@ $("#stopModel").onclick = async () => {
   const r = await (await fetch("/api/model/stop", { method: "POST", headers: { "Content-Type": "application/json" } })).json();
   $("#setMsg").textContent = r.ok ? "已停止本地模型" : "停止失败";
   toast(r.ok ? "已停止 llama-server" : "停止失败");
+};
+
+$("#quitApp").onclick = async () => {
+  if (!confirm("退出后后台服务会停止，简报数据都还在。确定退出？")) return;
+  try {
+    await fetch("/api/quit", { method: "POST", headers: { "Content-Type": "application/json" } });
+  } catch (e) { /* 服务先退出，请求本身会报错，属正常 */ }
+  document.body.innerHTML =
+    "<div style='display:flex;height:100vh;align-items:center;justify-content:center;" +
+    "font:15px system-ui;color:#888'>已退出，可以关掉这个窗口了</div>";
 };
 
 async function detectModels() {
