@@ -413,6 +413,61 @@ ck("单类有货时补满到上限", len(_p2) == 10, len(_p2))
 
 print()
 print(f"FAILED {len(FAIL)}: {FAIL}" if FAIL else "ALL PASS")
-raise SystemExit(1 if FAIL else 0)
+
+# ── #36 标题级垃圾过滤
+ck("汇总体挡掉", intel.is_junk_title("本周 AI 圈发生了这些事"))
+ck("盘点体挡掉", intel.is_junk_title("2026 年十大开源项目盘点"))
+ck("购物指南挡掉", intel.is_junk_title("双十一相机购物指南"))
+ck("英文 deals 挡掉", intel.is_junk_title("Best Deals on GPUs Today"))
+ck("正常新闻不误伤", not intel.is_junk_title("OpenAI 发布 GPT-6"))
+ck("正常新闻不误伤(带数字)", not intel.is_junk_title("英伟达 Q4 营收 350 亿美元"))
+ck("空标题不炸", not intel.is_junk_title(""))
+ck("自定义规则生效", intel.is_junk_title("广告：买它", [r"^广告"]))
+
+# ── #35 数字一致性
+_g = [{"title": "英伟达营收 350 亿", "summary": "同比增长 40%", "url": "u", "ts": 1}]
+ck("原文有的数字不报", intel.fig_check_group(_g, "营收 350 亿", "") == [])
+ck("编出来的数字被抓", intel.fig_check_group(_g, "营收 900 亿", "") == ["900亿"])
+ck("译文里的也查", intel.fig_check_group(_g, "", "增长 999%") == ["999%"])
+ck("单位数不误报", intel.fig_check_group(_g, "5 大看点", "") == [])
+ck("带逗号的数按同值算", intel.fig_check_group(
+    [{"title": "用户 1,200 万", "summary": ""}], "用户 1200 万", "") == [])
+_n = intel.fig_check_groups([_g], {"u": {"s": "增长 777%"}})
+ck("批量标记命中 1 条", _n == 1, _n)
+ck("标记挂在 lead 上", _g[0].get("fig_warn") == ["777%"], _g[0].get("fig_warn"))
+
+# ── #37 RSS
+_xml = intel.render_feed("2026-12-04", [{"url": "https://a.com/x", "title": "T<b>", "summary": "S",
+                                         "ts": 1764800000, "cid": "abc"}] if False else
+                         [[{"url": "https://a.com/x", "title": "T<b>", "summary": "S",
+                            "ts": 1764800000, "cid": "abc"}]],
+                         {"feed_title": "情报台"}, {})
+import xml.etree.ElementTree as _ET
+_ok = True
+try:
+    _root = _ET.fromstring(_xml)
+    _ok = _root.tag == "rss" and len(_root.findall("./channel/item")) == 1
+except Exception as _e:
+    _ok = False
+ck("feed 是合法 XML 且有一个 item", _ok)
+ck("feed 转义了尖括号", "&lt;b&gt;" in _xml and "<b>" not in _xml)
+
+# ── #35 数字核对：**拿真实误报当用例**（2026-12-04 首版 5/5 全误报，重写后钉住）
+_FIG_CASES = [
+    ("11 月", "November 2026", 0),          # 月份：翻译对了，不是编
+    ("250 万美元", "$2.5 million", 0),      # 万/million 换算
+    ("40 亿", "$4B", 0),                    # 亿/billion 换算
+    ("4100 万像素", "41MP", 0),             # 万像素/MP 换算
+    ("10 月", "October 2026", 0),
+    ("营收 300 亿", "$3B revenue", 1),      # 真编造：差 10 倍
+    ("涨了 40%", "grew 4%", 1),             # 真编造：百分比
+    ("5 大看点", "无数字", 0),              # 单位数不进核对
+]
+for _why, _src, _want in _FIG_CASES:
+    _g = intel.fig_check_group([{"title": "T", "summary": _src}], _why, "")
+    ck(f"数字核对「{_why}」", bool(_g) == bool(_want), _g)
+
+ck("标签用原文形态", intel.fig_check_group(
+    [{"title": "T", "summary": "$3B"}], "300 亿", "") == ["300亿"])
 
 main()

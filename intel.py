@@ -362,6 +362,32 @@ def llm_endpoint(cfg: dict, purpose: str = "") -> dict:
     return resolve_key(cfg.get("translate", {}), cfg)
 
 
+# 入库前就挡掉的"不是新闻"（规则级，比让模型判便宜得多，也不会漏）
+JUNK_TITLE_PATTERNS = [
+    r"本周(汇总|盘点|回顾|看点)", r"本周.*(这些事|这几件事|大事件|大事记)",
+    r"一周(汇总|盘点|回顾|看点)",
+    r"月度(汇总|盘点)", r"盘点", r"十大", r"^汇总", r"这几件事",
+    r"^\s*(\d{1,2}\s*[款个条]|top\s*\d+|\d+\s*best\b)",
+    r"购物(指南|清单|攻略)", r"优惠(汇总|信息)", r"折扣(汇总|信息)",
+    r"best\s+(deals?|buys?|picks?)", r"deal\s+of\s+the\s+day",
+    r"gift\s+guide", r"how\s+to\s+buy", r"prime\s+day",
+    r"editorial\s+cartoon", r"crossword",
+]
+
+
+def is_junk_title(title: str, extra: list[str] | None = None) -> bool:
+    t = (title or "").strip()
+    if not t:
+        return False
+    for pat in list(JUNK_TITLE_PATTERNS) + list(extra or []):
+        try:
+            if re.search(pat, t, re.I):
+                return True
+        except re.error:
+            continue
+    return False
+
+
 def sample_text(text: str, budget: int) -> str:
     """长文别只留开头：结论经常在最后一两段，`[:N]` 会把它切掉。
 
@@ -378,6 +404,84 @@ def sample_text(text: str, budget: int) -> str:
     mid = max(20, budget - head - tail)
     m0 = max(head, len(t) // 2 - mid // 2)
     return t[:head] + " … " + t[m0:m0 + mid] + " … " + t[-tail:]
+
+
+_NUM_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*([万亿千百]|million|billion|trillion|thousand|"
+                     r"percent|%|倍|[kKmMbB])?")
+_DATE_WORDS = ("月", "日", "年", "号", "点", "时", "分", "届", "版本", "版")
+_CN_UNIT = {"万": 1e4, "千": 1e3, "百": 1e2, "亿": 1e8, "万亿": 1e12}
+_EN_UNIT = {"thousand": 1e3, "k": 1e3, "million": 1e6, "m": 1e6,
+            "billion": 1e9, "b": 1e9, "trillion": 1e12}
+
+
+def _figs(text: str) -> list[tuple[float, str, str]]:
+    """把文本里的数字抽成 (绝对值, 单位类别) 列表。
+
+    只做"绝对量"与"百分比/倍数"两类——**必须做单位换算**，否则
+    "$2.5 million" 和 "250 万" 会被当成两个不同的数（实测 5/5 都是这种误报）。
+    """
+    out: list[tuple[float, str, str]] = []
+    t = str(text or "")
+    for m in _NUM_RE.finditer(t):
+        raw, unit = m.group(1), (m.group(2) or "").lower()
+        try:
+            val = float(raw.replace(",", ""))
+        except ValueError:
+            continue
+        nxt = t[m.end():m.end() + 1]
+        # 日期/序数不当数字核对（"11 月" 对 "November" 是翻译对，不是编造）
+        if nxt and nxt in _DATE_WORDS:
+            continue
+        if not nxt and (1900 <= val <= 2100) and not unit:
+            continue                      # 裸年份
+        shown = (raw + (m.group(2) or "")).strip()
+        if unit in ("%", "percent", "倍"):
+            out.append((val, "pct" if unit != "倍" else "times", shown))
+            continue
+        mult = _CN_UNIT.get(unit) or _EN_UNIT.get(unit)
+        out.append((val * (mult or 1.0), "abs", shown))
+    return out
+
+
+def _same(a: tuple[float, str, str], b: tuple[float, str, str]) -> bool:
+    if a[1] != b[1]:
+        return False
+    if a[0] == 0:
+        return b[0] == 0
+    return abs(a[0] - b[0]) / max(abs(a[0]), abs(b[0])) <= 0.01   # 1% 容差（四舍五入）
+
+
+def fig_check_group(group: list[dict], why: str, sum_zh: str) -> list[str]:
+    """LLM 写出来的数字，必须在原文里能对上一个数（含单位换算）。
+
+    只报"绝对量 ≥ 100"或百分比——太小的数是噪声（"5 大看点"）。
+    **宁漏不误报**：误报会让这个提示变得没人看。
+    """
+    src = " ".join(f"{i.get('title', '')} {i.get('summary') or ''}" for i in group)
+    have = _figs(src)
+    bad: list[str] = []
+    for txt in (why, sum_zh):
+        for fig in _figs(txt):
+            if fig[1] == "abs" and fig[0] < 100:
+                continue
+            if any(_same(fig, h) for h in have):
+                continue
+            if fig[2] not in bad:          # 标签用原文形态（"300 亿"），不显示 3e10
+                bad.append(fig[2])
+    return bad
+
+
+def fig_check_groups(groups: list[list[dict]], tr_map: dict[str, dict]) -> int:
+    """给可疑条目打 fig_warn 标记，返回条数。只在渲染与回执里提示，不删内容。"""
+    n = 0
+    for g in groups:
+        lead = g[0]
+        tr = tr_map.get(lead.get("url", ""), {}) or {}
+        bad = fig_check_group(g, lead.get("why") or "", tr.get("s") or "")
+        if bad:
+            lead["fig_warn"] = bad[:3]
+            n += 1
+    return n
 
 
 def clean_md(text: str) -> str:
@@ -1425,6 +1529,7 @@ h2{font-size:15px;color:var(--sub);margin:26px 0 10px;letter-spacing:.04em}
 .card h3{margin:0 0 6px;font-size:16px;line-height:1.45}
 .orig{color:var(--sub);font-size:12px;margin:2px 0 6px}
 .tag{display:inline-block;font-size:11px;color:#9fb0ff;background:#1b2336;border:1px solid #2b3757;border-radius:6px;padding:0 6px;margin-right:6px}
+.tag.warn{color:#ffd479;border-color:#6b5320;background:#2a2213}
 .tier1{color:#8fe3b0;border-color:#2c5b45;background:#14261e}
 .sum{color:#cfd5e2;font-size:13.5px}
 .sum-orig{color:#6f7a8c;font-size:12px;margin-top:4px}
@@ -1498,6 +1603,9 @@ def render_card(group: list[dict], translated: dict[str, dict], compact: bool = 
         extra = "<details><summary>其他来源</summary>" + "".join(
             f"<div class='sum-orig'><a href='{esc(safe_link(i['url']))}' target='_blank' rel='noopener'>{esc(i['source'])}</a> · {esc(i['title'])}</div>"
             for i in group[1:5]) + "</details>"
+    if lead.get("fig_warn"):
+        tags += (f"<span class='tag warn' title='这些数字在原文里找不到："
+                 f"{esc('、'.join(lead['fig_warn']))}'>⚠ 数字待核</span>")
     body = "" if compact else sum_html + extra
     return (f"<div class='card'>{head}{orig}<div>{tags}<span class='meta'>{when}</span></div>"
             f"{body}<div class='sum-orig'>原文：{links}</div></div>")
@@ -1514,6 +1622,46 @@ def _md(text: str, limit: int = 0) -> str:
         t = t[:limit]
     return (t.replace("\\", "\\\\").replace("<", "&lt;").replace(">", "&gt;")
              .replace("[", "\\[").replace("]", "\\]").replace("`", "\\`"))
+
+
+def render_feed(day: str, clusters: list[list[dict]], cfg: dict,
+                tr_map: dict[str, dict]) -> str:
+    """RSS 2.0：把当天简报变成可订阅的东西。
+
+    手机端（B 形态）和任何阅读器都能订，是"把东西送出去"的最小成本手段。
+    只放标题 + 链接 + 一句摘要，**不放全文**（版权与体积）。
+    """
+    from email.utils import format_datetime
+    site = str(cfg.get("feed_site") or "http://127.0.0.1:5360/")
+    title = str(cfg.get("feed_title") or "情报台")
+
+    def item_xml(group: list[dict]) -> str:
+        lead = group[0]
+        tr = tr_map.get(lead.get("url", ""), {}) or {}
+        t = (tr.get("t") or lead.get("title") or "").strip()
+        desc = (tr.get("s") or lead.get("summary") or "").strip()[:300]
+        link = safe_link(lead.get("url", ""))
+        try:
+            pub = format_datetime(
+                datetime.fromtimestamp(lead["ts"], timezone.utc).astimezone())
+        except (KeyError, OSError, ValueError, TypeError):
+            pub = ""
+        return ("<item>"
+                f"<title>{esc(t)}</title>"
+                f"<link>{esc(link)}</link>"
+                f"<guid isPermaLink='false'>{esc(lead.get('cid') or link)}</guid>"
+                f"<description>{esc(desc)}</description>"
+                + (f"<pubDate>{pub}</pubDate>" if pub else "")
+                + "</item>")
+
+    items = "".join(item_xml(g) for g in clusters)
+    return ('<?xml version="1.0" encoding="UTF-8"?>'
+            '<rss version="2.0"><channel>'
+            f"<title>{esc(title)}</title>"
+            f"<link>{esc(site)}</link>"
+            f"<description>{esc(title)} · {esc(day)}</description>"
+            "<language>zh-CN</language>"
+            + items + "</channel></rss>")
 
 
 def render_md(day: str, clusters: list[list[dict]], cfg: dict, tr_note: str,
@@ -1622,6 +1770,7 @@ def save_digest(day: str, groups: list[list[dict]], translated: dict[str, dict],
                 "score": score_item(lead, len(group), keywords, now_utc().timestamp()),
                 "keywords": keyword_hits(lead, keywords),
                 "image": lead.get("image", ""),
+                "fig_warn": lead.get("fig_warn") or [],
                 "fresh": fresh,
                 "fresh_age": age_score,
                 "llm_fresh": lead.get("fresh"),
@@ -1667,7 +1816,8 @@ def write_backfill_note(day: str, groups: list[list[dict]], tr_note: str,
 def write_last_run(day: str, groups: list[list[dict]], tr_note: str,
                    health: list[tuple[str, str]], keywords: list[str],
                    judge_note: str = "", skipped_old: int = 0,
-                   category: str = "") -> None:
+                   category: str = "", junk_dropped: int = 0,
+                   fig_warn: int = 0) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     data = {
         "finished_at": datetime.now().isoformat(timespec="seconds"),
@@ -1678,6 +1828,8 @@ def write_last_run(day: str, groups: list[list[dict]], tr_note: str,
         "judge": judge_note,
         "dedupe_skipped": skipped_old,
         "category": category,
+        "junk_dropped": junk_dropped,     # 入库前被规则挡掉的"不是新闻"
+        "fig_warn": fig_warn,             # 摘要里在原文找不到的数字（条数）
         "health": [{"name": n, "state": s} for n, s in health],
         "keywords": keywords,
     }
@@ -1740,6 +1892,7 @@ def run(args: argparse.Namespace) -> int:
 
     items: list[dict] = []
     health: list[tuple[str, str]] = []
+    junk_total = 0
     _stage("fetch", 0, len(sources))
     with ThreadPoolExecutor(max_workers=6) as pool:
         futures = [pool.submit(fetch_one, src) for src in sources]
@@ -1752,6 +1905,14 @@ def run(args: argparse.Namespace) -> int:
             health.append((name, f"失败：{err}"))
             log(f"[fetch] {name} 失败：{err}")
         else:
+            if (cfg.get("junk_filter") or {}).get("enabled", True):
+                extra = (cfg.get("junk_filter") or {}).get("patterns") or []
+                kept = [i for i in got if not is_junk_title(i.get("title", ""), extra)]
+                junk_n = len(got) - len(kept)
+                got = kept
+                if junk_n:
+                    log(f"[junk] {name} 挡掉 {junk_n} 条（清单/汇总/推广体）")
+                    junk_total += junk_n
             items.extend(got)
             health.append((name, f"{len(got)} 条"))
     for name in skipped_sources:
@@ -1828,6 +1989,9 @@ def run(args: argparse.Namespace) -> int:
     else:
         tr_map, tr_note = maybe_translate(groups, cfg)
     cfg["_translated"] = tr_map
+    fig_warn_n = fig_check_groups(groups, tr_map)
+    if fig_warn_n:
+        log(f"[fig] {fig_warn_n} 条摘要里的数字在原文里找不到（已标记，未删）")
 
     _stage("render", 0, 1)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -1835,6 +1999,11 @@ def run(args: argparse.Namespace) -> int:
     md_path = OUT_DIR / f"{day}.md"
     html_path.write_text(render_html(day, groups, cfg, tr_note, health, kw_alerts), encoding="utf-8")
     md_path.write_text(render_md(day, groups, cfg, tr_note, health, kw_alerts), encoding="utf-8")
+    try:
+        (OUT_DIR / "feed.xml").write_text(render_feed(day, groups, cfg, tr_map), encoding="utf-8")
+        (OUT_DIR / f"{day}.xml").write_text(render_feed(day, groups, cfg, tr_map), encoding="utf-8")
+    except OSError as exc:
+        log(f"[feed] 写失败（不影响本轮）：{type(exc).__name__}")
     save_db([i for g in groups for i in g])
     save_digest(day, groups, tr_map, keywords, replace=not category)
     if target:
@@ -1865,7 +2034,8 @@ def run(args: argparse.Namespace) -> int:
                                 skipped_old=skipped_old, skipped_sources=skipped_sources)
         else:
             write_last_run(day, groups, tr_note, health, keywords, judge_note,
-                           skipped_old=skipped_old, category=category)
+                           skipped_old=skipped_old, category=category,
+        junk_dropped=junk_total, fig_warn=fig_warn_n)
     except OSError as exc:
         # 简报与 digest 都已经写好了，这里失败只是"状态文件没更新"，不该报抓取失败
         log(f"[run] 写状态文件失败（数据已保存）：{type(exc).__name__}: {exc}")

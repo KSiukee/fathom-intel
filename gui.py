@@ -967,6 +967,20 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(raw)
             return
+        if parsed.path in ("/feed.xml", "/rss"):
+            # 简报订阅：任何阅读器都能订（手机端也能直接用）
+            feed = ROOT / "out" / "feed.xml"
+            if not feed.exists():
+                self.send_json({"ok": False, "error": "还没有生成过简报"}, 404)
+                return
+            raw = feed.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/rss+xml; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         if parsed.path == "/api/digest":
             day = urllib.parse.parse_qs(parsed.query).get("date", [""])[0]
             self.send_json(digest(day or None))
