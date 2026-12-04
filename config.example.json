@@ -84,7 +84,9 @@
     }
   },
   "fetch": {
-    "on_open": true
+    "on_open": true,
+    "cooldown_fails": 2,
+    "cooldown_minutes": 360
   },
   "archive": {
     "mode": "off",

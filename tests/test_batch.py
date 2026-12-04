@@ -517,4 +517,29 @@ ck("后面跟字母仍是单位（41MP）", intel.fig_check_group(
 ck("差 10 倍照样抓（$4B vs 4 亿）", intel.fig_check_group(
     [{"title": "T", "summary": "$4B"}], "4 亿", "") != [])
 
+# ── #38 域名冷却（连续失败就别再撞）
+import tempfile as _tf2
+from pathlib import Path as _P2
+_cd_tmp = _P2(_tf2.mkdtemp(prefix="fathom_cd_"))
+_OLD_DATA = intel.DATA_DIR
+intel.DATA_DIR = _cd_tmp
+try:
+    ck("host 解析正常", intel.host_of("https://www.a.com/feed") == "www.a.com")
+    ck("坏地址不炸", intel.host_of("坏地址") == "")
+    _st = {}
+    intel.note_result(_st, "a.com", ok=False, fails=2, minutes=60)
+    ck("失败 1 次还不冷却", intel.cooldown_left(_st, "a.com") == 0)
+    intel.note_result(_st, "a.com", ok=False, fails=2, minutes=60)
+    ck("失败 2 次进入冷却", intel.cooldown_left(_st, "a.com") > 0)
+    ck("别的域名不受影响", intel.cooldown_left(_st, "b.com") == 0)
+    intel.note_result(_st, "a.com", ok=True, fails=2, minutes=60)
+    ck("成功立刻解除", intel.cooldown_left(_st, "a.com") == 0 and "a.com" not in _st)
+    ck("过期自动恢复", intel.cooldown_left({"x.com": {"until": 1}}, "x.com") == 0)
+    ck("脏数据不崩", intel.cooldown_left({"y.com": {"until": "abc"}}, "y.com") == 0)
+    intel.note_result(_st, "c.com", ok=False, fails=2, minutes=60)
+    intel.save_cooldown(_st)
+    ck("落盘可读回", intel.load_cooldown().get("c.com", {}).get("fails") == 1)
+finally:
+    intel.DATA_DIR = _OLD_DATA
+
 main()

@@ -85,6 +85,64 @@ def reset_usage() -> None:
         USAGE[k] = 0
 
 
+# ---------------------------------------------------------------- 域名冷却
+
+COOLDOWN_PATH_NAME = "cooldown.json"
+
+
+def cooldown_path() -> Path:
+    return DATA_DIR / COOLDOWN_PATH_NAME
+
+
+def host_of(url: str) -> str:
+    try:
+        return (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def load_cooldown() -> dict:
+    try:
+        data = json.loads(cooldown_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_cooldown(state: dict) -> None:
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        cooldown_path().write_text(json.dumps(state, ensure_ascii=False, indent=2),
+                                   encoding="utf-8")
+    except OSError as exc:
+        log(f"[cooldown] 写失败（不影响本轮）：{type(exc).__name__}")
+
+
+def cooldown_left(state: dict, host: str) -> int:
+    """该域名还要冷却多少秒（0 = 可以抓）。"""
+    row = state.get(host) or {}
+    try:
+        until = float(row.get("until") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, int(until - time.time()))
+
+
+def note_result(state: dict, host: str, ok: bool,
+                fails: int = 2, minutes: int = 360) -> None:
+    """成功就清掉；失败累计到阈值就进入冷却。"""
+    if not host:
+        return
+    if ok:
+        state.pop(host, None)
+        return
+    row = state.get(host) or {}
+    n = int(row.get("fails") or 0) + 1
+    state[host] = {"fails": n, "at": datetime.now().isoformat(timespec="seconds")}
+    if n >= max(1, fails):
+        state[host]["until"] = time.time() + max(1, minutes) * 60
+
+
 # ---------------------------------------------------------------- 抓取互斥锁
 # 计划任务和"打开即补抓"可能同时触发：同一时刻只允许一轮抓取，
 # 否则会重复花钱、还会并发写同一个 digest。锁是**文件锁**，进程退就失效。
@@ -2047,6 +2105,19 @@ def run(args: argparse.Namespace) -> int:
     items: list[dict] = []
     health: list[tuple[str, str]] = []
     junk_total = 0
+    # 域名冷却：连续失败的源今天别再撞（一次 6 秒超时 × 每轮 = 白等）
+    cstate = load_cooldown()
+    cd_fails = int((cfg.get("fetch") or {}).get("cooldown_fails") or 2)
+    cd_minutes = int((cfg.get("fetch") or {}).get("cooldown_minutes") or 360)
+    active: list[dict] = []
+    for src in sources:
+        left = cooldown_left(cstate, host_of(src.get("url") or ""))
+        if left > 0:
+            health.append((src.get("name", "?"), f"冷却中（约 {left // 60} 分钟后重试）"))
+            log(f"[cooldown] 跳过 {src.get('name')}：{left // 60} 分钟后重试")
+        else:
+            active.append(src)
+    sources = active
     _stage("fetch", 0, len(sources))
     with ThreadPoolExecutor(max_workers=6) as pool:
         futures = [pool.submit(fetch_one, src) for src in sources]
@@ -2056,10 +2127,15 @@ def run(args: argparse.Namespace) -> int:
             _stage("fetch", i, len(sources))
     prof_of = {str(x.get("name")): str(x.get("profile") or DEFAULT_PROFILE)
                for x in sources}
+    url_of_name = {str(x.get("name")): (x.get("url") or "") for x in sources}
     for name, got, err in results:
+        _host = host_of(url_of_name.get(name, ""))
+        note_result(cstate, _host, ok=got is not None, fails=cd_fails, minutes=cd_minutes)
         if got is None:
-            health.append((name, f"失败：{err}"))
-            log(f"[fetch] {name} 失败：{err}")
+            _left = cooldown_left(cstate, _host)
+            tail = f"（{cd_fails} 次后冷却 {cd_minutes // 60} 小时）" if _left else ""
+            health.append((name, f"失败：{err}{tail}"))
+            log(f"[fetch] {name} 失败：{err}{tail}")
         else:
             if (cfg.get("junk_filter") or {}).get("enabled", True):
                 extra = (cfg.get("junk_filter") or {}).get("patterns") or []
@@ -2077,6 +2153,7 @@ def run(args: argparse.Namespace) -> int:
     for name in skipped_sources:
         health.append((name, "补抓跳过（无历史）"))
 
+    save_cooldown(cstate)
     if not items:
         log("没有抓到任何条目（网络或源不可用）")
         return 1
