@@ -44,6 +44,7 @@ import ledger          # 本地模块：账本（旁路，失败不影响抓取�
 
 ROOT = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
         else Path(__file__).resolve().parent)
+BUNDLE = Path(getattr(sys, "_MEIPASS", ROOT))    # 打包版内嵌资源目录
 OUT_DIR = ROOT / "out"
 DATA_DIR = ROOT / "data"
 
@@ -1332,9 +1333,12 @@ def load_profiles() -> dict[str, dict]:
     目录不存在或全坏时返回空 dict，调用方回退到内置默认（保证不会因为缺文件就跑不动）。
     """
     out: dict[str, dict] = {}
-    if not PROFILES_DIR.exists():
+    base = PROFILES_DIR
+    if not base.exists():
+        base = BUNDLE / "profiles"      # 打包版还没落盘时直接读包内
+    if not base.is_dir():
         return out
-    for d in sorted(PROFILES_DIR.iterdir()):
+    for d in sorted(base.iterdir()):
         if not d.is_dir():
             continue
         try:

@@ -94,6 +94,15 @@ def ensure_defaults() -> None:
         src = BUNDLE / name
         if src.exists():
             shutil.copy2(src, target)
+    # profiles/ 是目录：只在整目录缺失时复制（用户改过的判读标准绝不被覆盖）
+    target_dir = ROOT / "profiles"
+    if not target_dir.exists():
+        src_dir = BUNDLE / "profiles"
+        if src_dir.is_dir():
+            try:
+                shutil.copytree(src_dir, target_dir)
+            except OSError:
+                pass
 
 
 def init_db() -> None:

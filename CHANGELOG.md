@@ -1,5 +1,20 @@
 # 更新日志
 
+## 0.18.1 — 2026-12-04
+
+修 0.18.0 的打包漏洞：**`profiles/` 既没打进 exe，也没在首次运行时落盘**。
+
+后果很隐蔽：exe 里 `load_profiles()` 读到空 → 回退内置默认（analysis 为空）→
+提示词丢掉全部领域描述 → **摄影判读在打包版里等于没做**，而源码模式一切正常。
+
+三处都补上：
+
+- `build_exe.ps1` 加 `--add-data "profiles;profiles"`
+- `ensure_defaults()`：整目录缺失时才 `copytree`（**用户改过的判读标准绝不被覆盖**）
+- `load_profiles()` 兜底读 `BUNDLE/profiles`（打包版还没落盘时也能工作）
+  顺带给 `intel.py` 补上 `BUNDLE`（原来只有 `ROOT`，我那行会 NameError）
+
+
 ## 0.18.0 — 2026-12-04
 
 `#34` Profiles：**判读标准从代码里搬出来**，按内容形态分流。

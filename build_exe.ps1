@@ -8,6 +8,7 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed `
   --add-data "web;web" `
   --add-data "sources.json;." `
   --add-data "topics.json;." `
+  --add-data "profiles;profiles" `
   --add-data "config.example.json;." `
   --hidden-import intel `
   --hidden-import deepen `
