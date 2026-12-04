@@ -969,7 +969,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path in ("/feed.xml", "/rss"):
             # 简报订阅：任何阅读器都能订（手机端也能直接用）
-            feed = ROOT / "out" / "feed.xml"
+            out_dir = ROOT / "out"
+            feed = out_dir / "feed.xml"
+            if not feed.exists():
+                # 回退到最新一天的 <day>.xml——首次装好还没跑抓取时也能订上
+                daily = sorted(out_dir.glob("*.xml"), reverse=True) if out_dir.exists() else []
+                feed = daily[0] if daily else feed
             if not feed.exists():
                 self.send_json({"ok": False, "error": "还没有生成过简报"}, 404)
                 return
