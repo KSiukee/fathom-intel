@@ -542,4 +542,12 @@ try:
 finally:
     intel.DATA_DIR = _OLD_DATA
 
+# ── 关窗口自杀：idle 下限必须大于心跳间隔，否则窗口开着也会被误杀
+import gui as _gui
+ck("idle 小于心跳间隔时被抬到 30", _gui.clamp_idle(5) == 30.0, _gui.clamp_idle(5))
+ck("正常值原样保留", _gui.clamp_idle(120) == 120.0)
+ck("脏值不崩", _gui.clamp_idle("abc") == _gui.IDLE_MIN)
+ck("None 不崩", _gui.clamp_idle(None) == _gui.IDLE_MIN)
+ck("下限真的容得下 3 次心跳（10s 一次）", _gui.IDLE_MIN >= 30)
+
 main()

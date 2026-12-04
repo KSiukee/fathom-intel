@@ -1132,6 +1132,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self._post_ok():
             self.send_json({"ok": False, "error": "拒绝跨站请求"}, 403)
             return
+        if self.path == "/api/ping":
+            PING["at"] = time.time()
+            self.send_json({"ok": True})
+            return
         if self.path == "/api/quit":
             # 绿色版：关窗口不等于退出，这里给一个明确的退出口（否则只能进任务管理器）
             self.send_json({"ok": True})
@@ -1342,10 +1346,44 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
 
+# 关窗口自杀：Edge 应用窗口是独立进程，关掉时我们收不到通知。
+# 所以页面每 N 秒打一次心跳，超过阈值没心跳 = 窗口没了 → 退出。
+PING = {"at": time.time(), "enabled": False, "idle": 120.0}
 WINDOW_TITLE_PREFIX = "Fathom ·"          # 简报窗口的标题长这样，别用裸 "Fathom"（会误伤 DSH）
 WINDOW_TITLE_DENY = ("deepseek harness", "harness")
 MUTEX_NAME = "Local\\Fathom_single_instance"
 _mutex_handle = None      # 必须保住引用，否则 GC 掉 = 互斥量释放
+
+
+IDLE_MIN = 30.0          # 心跳 10 秒一次，至少容得下 3 次（否则窗口开着也会被误杀）
+
+
+def clamp_idle(seconds: float) -> float:
+    try:
+        return max(IDLE_MIN, float(seconds))
+    except (TypeError, ValueError):
+        return IDLE_MIN
+
+
+def start_idle_watchdog(idle_seconds: float) -> None:
+    """页面不再心跳就退出（关窗口 = 自杀）。命令行模式（--fetch/--backfill）不调它。"""
+    PING["at"] = time.time()
+    PING["enabled"] = True
+    PING["idle"] = clamp_idle(idle_seconds)
+
+    def loop() -> None:
+        while True:
+            time.sleep(min(10.0, PING["idle"] / 3))
+            if PING["enabled"] and (time.time() - PING["at"]) > PING["idle"]:
+                try:
+                    with (DATA / "fathom.log").open("a", encoding="utf-8") as fh:
+                        fh.write(f"{datetime.now().isoformat(timespec='seconds')} "
+                                 "窗口已关闭，退出\n")
+                except OSError:
+                    pass
+                os._exit(0)
+
+    threading.Thread(target=loop, daemon=True).start()
 
 
 def _win32_single_instance() -> bool:
@@ -1441,6 +1479,12 @@ def main() -> int:
     parser.add_argument("--category", default="")
     parser.add_argument("--backfill", default="", metavar="YYYY-MM-DD",
                         help="补抓某一天，跑完退出（不起服务、不开窗口）")
+    parser.add_argument("--idle-exit", type=float, default=120.0, metavar="SEC",
+                        help="窗口关闭多久后自动退出（秒，默认 120；页面每 20 秒心跳一次）")
+    parser.add_argument("--no-open", action="store_true",
+                        help="不起窗口（当纯服务用，或做自动化测试）")
+    parser.add_argument("--no-idle-exit", action="store_true",
+                        help="关窗口也不退出（当常驻服务用）")
     parser.add_argument("--all-days", action="store_true",
                         help="补抓时和所有其它日期查重")
     cli = parser.parse_args()
@@ -1487,7 +1531,12 @@ def main() -> int:
         focus_or_open(url)
         return 0
     print(f"Fathom GUI：{url}")
-    threading.Thread(target=lambda: (time.sleep(0.6), open_window(url)), daemon=True).start()
+    # 关窗口就退出（--no-idle-exit 可关；命令行模式压根不开）
+    if getattr(cli, "no_idle_exit", False) is False:
+        start_idle_watchdog(getattr(cli, "idle_exit", 120.0))
+    if not getattr(cli, "no_open", False):
+        threading.Thread(target=lambda: (time.sleep(0.6), open_window(url)),
+                         daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

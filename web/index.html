@@ -1270,14 +1270,33 @@ $("#stopModel").onclick = async () => {
   toast(r.ok ? "已停止 llama-server" : "停止失败");
 };
 
+// 心跳：窗口开着就一直打；关掉后服务端收不到心跳，会自己退出
+let pingTimer = null, pingFails = 0;
+function showExited() {
+  document.body.innerHTML =
+    "<div style='display:flex;height:100vh;align-items:center;justify-content:center;" +
+    "font:15px system-ui;color:#888'>后台服务已退出，可以关掉这个窗口了</div>";
+}
+function startPing() {
+  if (pingTimer) return;
+  const beat = async () => {
+    try {
+      await fetch("/api/ping", { method: "POST", headers: { "Content-Type": "application/json" } });
+      pingFails = 0;
+    } catch (e) {
+      if (++pingFails >= 3) { clearInterval(pingTimer); pingTimer = null; showExited(); }
+    }
+  };
+  beat();
+  pingTimer = setInterval(beat, 10000);
+}
+
 $("#quitApp").onclick = async () => {
   if (!confirm("退出后后台服务会停止，简报数据都还在。确定退出？")) return;
   try {
     await fetch("/api/quit", { method: "POST", headers: { "Content-Type": "application/json" } });
   } catch (e) { /* 服务先退出，请求本身会报错，属正常 */ }
-  document.body.innerHTML =
-    "<div style='display:flex;height:100vh;align-items:center;justify-content:center;" +
-    "font:15px system-ui;color:#888'>已退出，可以关掉这个窗口了</div>";
+  showExited();
 };
 
 async function detectModels() {
@@ -1750,6 +1769,7 @@ load().then(() => {
 });
 setInterval(poll, 5000);
 maybeOnboarding();
+startPing();
 refreshLedgerToday();
 applyCustomSelects();
 </script>
