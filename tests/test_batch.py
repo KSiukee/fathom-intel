@@ -492,4 +492,29 @@ ck("摘要太短不硬判", intel.wire_dupes([{"summary": "短"}, {"summary": "�
 ck("单条组不报", intel.wire_dupes([_WIRE[0]]) == set())
 ck("完全不同的两条不误标", intel.wire_dupes([_WIRE[0], _WIRE[3]]) == set())
 
+# ── #34 Profiles：判读标准从代码搬到 profiles/<id>/*.md
+_P = intel.load_profiles()
+ck("读到 tech-news", "tech-news" in _P, list(_P))
+ck("读到 photo-gear", "photo-gear" in _P, list(_P))
+ck("analysis 有内容", len(_P["photo-gear"]["analysis"]) > 50)
+ck("enrichment 有内容", len(_P["photo-gear"]["enrichment"]) > 10)
+_pr = intel.profile_prompt(_P["photo-gear"], "2026-12-04", [{"i": 0, "title": "T", "summary": "S"}])
+ck("提示词带摄影的判定要点（不是科技那套）", "器材发布" in _pr and "样片" in _pr, _pr[:60])
+ck("提示词仍带输出契约", "credible：1-5" in _pr and "不许省略" in _pr)
+ck("提示词带该 profile 的 why 写法", "对拍片的人有什么用" in _pr)
+_pr2 = intel.profile_prompt(_P["tech-news"], "2026-12-04", [{"i": 0, "title": "T", "summary": "S"}])
+ck("科技 profile 用的是科技的话术", "改变某人的做法" in _pr2, _pr2[:60])
+ck("两个 profile 的提示词确实不同", _pr != _pr2)
+ck("profile.json 的阈值被读进来", _P["photo-gear"].get("min_fresh") is not None)
+
+# ── 单字母后缀的歧义（2026-12-04 实测踩过：1,500 MMLU 的 M 被当成百万）
+ck("单词首字母不当单位（1,500 MMLU）", intel.fig_check_group(
+    [{"title": "T", "summary": "On 1,500 MMLU requests"}], "1500 次推理", "") == [])
+ck("紧贴的 M 当单位（2.5M）", intel.fig_check_group(
+    [{"title": "T", "summary": "2.5M users"}], "250 万用户", "") == [])
+ck("后面跟字母仍是单位（41MP）", intel.fig_check_group(
+    [{"title": "T", "summary": "41MP sensor"}], "4100 万像素", "") == [])
+ck("差 10 倍照样抓（$4B vs 4 亿）", intel.fig_check_group(
+    [{"title": "T", "summary": "$4B"}], "4 亿", "") != [])
+
 main()

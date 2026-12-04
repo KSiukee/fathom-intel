@@ -5,7 +5,8 @@
     "url": "https://openai.com/news/rss.xml",
     "tier": 1,
     "lang": "en",
-    "category": "科技"
+    "category": "科技",
+    "profile": "tech-news"
   },
   {
     "name": "Google AI Blog",
@@ -13,7 +14,8 @@
     "url": "https://blog.google/technology/ai/rss/",
     "tier": 1,
     "lang": "en",
-    "category": "科技"
+    "category": "科技",
+    "profile": "tech-news"
   },
   {
     "name": "Hugging Face",
@@ -21,7 +23,8 @@
     "url": "https://huggingface.co/blog/feed.xml",
     "tier": 1,
     "lang": "en",
-    "category": "科技"
+    "category": "科技",
+    "profile": "tech-news"
   },
   {
     "name": "Simon Willison",
@@ -29,7 +32,8 @@
     "url": "https://simonwillison.net/atom/everything/",
     "tier": 2,
     "lang": "en",
-    "category": "科技"
+    "category": "科技",
+    "profile": "tech-news"
   },
   {
     "name": "The Verge AI",
@@ -37,7 +41,8 @@
     "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
     "tier": 2,
     "lang": "en",
-    "category": "科技"
+    "category": "科技",
+    "profile": "tech-news"
   },
   {
     "name": "TechCrunch AI",
@@ -45,7 +50,8 @@
     "url": "https://techcrunch.com/category/artificial-intelligence/feed/",
     "tier": 2,
     "lang": "en",
-    "category": "科技"
+    "category": "科技",
+    "profile": "tech-news"
   },
   {
     "name": "Hacker News",
@@ -53,7 +59,8 @@
     "url": "https://news.ycombinator.com/",
     "tier": 2,
     "lang": "en",
-    "category": "科技"
+    "category": "科技",
+    "profile": "tech-news"
   },
   {
     "name": "arXiv cs.AI/CL/LG",
@@ -61,7 +68,8 @@
     "url": "https://arxiv.org/",
     "tier": 1,
     "lang": "en",
-    "category": "科技"
+    "category": "科技",
+    "profile": "tech-news"
   },
   {
     "name": "GitHub Trending",
@@ -69,7 +77,8 @@
     "url": "https://github.com/trending",
     "tier": 2,
     "lang": "en",
-    "category": "科技"
+    "category": "科技",
+    "profile": "tech-news"
   },
   {
     "name": "DeepSeek 搜索",
@@ -84,7 +93,8 @@
       "AI coding harness"
     ],
     "count": 8,
-    "category": "*"
+    "category": "*",
+    "profile": "tech-news"
   },
   {
     "name": "量子位",
@@ -92,7 +102,8 @@
     "url": "https://www.qbitai.com/feed",
     "tier": 2,
     "lang": "zh",
-    "category": "科技"
+    "category": "科技",
+    "profile": "tech-news"
   },
   {
     "name": "InfoQ 中文",
@@ -100,7 +111,8 @@
     "url": "https://www.infoq.cn/feed",
     "tier": 2,
     "lang": "zh",
-    "category": "科技"
+    "category": "科技",
+    "profile": "tech-news"
   },
   {
     "name": "PetaPixel",
@@ -108,7 +120,8 @@
     "url": "https://petapixel.com/feed/",
     "tier": 2,
     "lang": "en",
-    "category": "摄影"
+    "category": "摄影",
+    "profile": "photo-gear"
   },
   {
     "name": "Fstoppers",
@@ -116,7 +129,8 @@
     "url": "https://fstoppers.com/feed",
     "tier": 2,
     "lang": "en",
-    "category": "摄影"
+    "category": "摄影",
+    "profile": "photo-gear"
   },
   {
     "name": "CameraLabs",
@@ -124,7 +138,8 @@
     "url": "https://www.cameralabs.com/feed/",
     "tier": 2,
     "lang": "en",
-    "category": "摄影"
+    "category": "摄影",
+    "profile": "photo-gear"
   },
   {
     "name": "Newsshooter",
@@ -132,7 +147,8 @@
     "url": "https://www.newsshooter.com/feed/",
     "tier": 2,
     "lang": "en",
-    "category": "摄影"
+    "category": "摄影",
+    "profile": "photo-gear"
   },
   {
     "name": "CineD",
@@ -140,7 +156,8 @@
     "url": "https://www.cined.com/feed/",
     "tier": 2,
     "lang": "en",
-    "category": "摄影"
+    "category": "摄影",
+    "profile": "photo-gear"
   },
   {
     "name": "Lensrentals",
@@ -148,7 +165,8 @@
     "url": "https://www.lensrentals.com/blog/feed/",
     "tier": 2,
     "lang": "en",
-    "category": "摄影"
+    "category": "摄影",
+    "profile": "photo-gear"
   },
   {
     "name": "Canon Rumors",
@@ -156,7 +174,8 @@
     "url": "https://www.canonrumors.com/feed/",
     "tier": 3,
     "lang": "en",
-    "category": "摄影"
+    "category": "摄影",
+    "profile": "photo-gear"
   },
   {
     "name": "Sony Alpha Rumors",
@@ -164,6 +183,7 @@
     "url": "https://sonyalpha.blog/feed/",
     "tier": 3,
     "lang": "en",
-    "category": "摄影"
+    "category": "摄影",
+    "profile": "photo-gear"
   }
 ]

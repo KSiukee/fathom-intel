@@ -1,0 +1,7 @@
+{
+  "id": "tech-news",
+  "name": "科技新闻",
+  "min_fresh": 3,
+  "min_credible": 2,
+  "enabled": true
+}

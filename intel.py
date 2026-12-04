@@ -435,6 +435,15 @@ def _figs(text: str) -> list[tuple[float, str, str]]:
         if not nxt and (1900 <= val <= 2100) and not unit:
             continue                      # 裸年份
         shown = (raw + (m.group(2) or "")).strip()
+        if unit in ("k", "m", "b"):
+            # 单字母后缀天生有歧义："41MP" 的 M 是百万像素，"1,500 MMLU" 的 M 是单词首字母。
+            # 不猜——**两种解释都收**，任一命中就算对得上（误报比漏报更伤这个功能）。
+            gap = t[m.start(2) - 1] if m.start(2) > 0 else ""
+            out.append((val, "abs", raw))                  # 裸数字解释
+            if not gap.isspace():
+                shown = (raw + (m.group(2) or "")).strip()
+                out.append((val * _EN_UNIT[unit], "abs", shown))   # 单位解释
+            continue
         if unit in ("%", "percent", "倍"):
             out.append((val, "pct" if unit != "倍" else "times", shown))
             continue
@@ -1306,6 +1315,68 @@ def pick_groups(scored: list[tuple[float, list[dict]]],
     return groups
 
 
+PROFILES_DIR = ROOT / "profiles"
+DEFAULT_PROFILE = "tech-news"
+
+
+def _read_text(path: Path, limit: int = 4000) -> str:
+    try:
+        return path.read_text(encoding="utf-8")[:limit].strip()
+    except OSError:
+        return ""
+
+
+def load_profiles() -> dict[str, dict]:
+    """读 profiles/<id>/：编辑策略从代码里搬出来，改判读标准不用改 Python、不用重打包。
+
+    目录不存在或全坏时返回空 dict，调用方回退到内置默认（保证不会因为缺文件就跑不动）。
+    """
+    out: dict[str, dict] = {}
+    if not PROFILES_DIR.exists():
+        return out
+    for d in sorted(PROFILES_DIR.iterdir()):
+        if not d.is_dir():
+            continue
+        try:
+            meta = json.loads((d / "profile.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        pid = str(meta.get("id") or d.name)
+        analysis = _read_text(d / "analysis.md")
+        if not analysis:
+            continue                       # 没有评分标准的 profile 等于没配，跳过
+        out[pid] = {
+            "id": pid,
+            "name": str(meta.get("name") or pid),
+            "analysis": analysis,
+            "enrichment": _read_text(d / "enrichment.md"),
+            "min_fresh": meta.get("min_fresh"),
+            "min_credible": meta.get("min_credible"),
+            "enabled": meta.get("enabled", True) is not False,
+        }
+    return out
+
+
+def profile_prompt(prof: dict, today: str, rows: list[dict]) -> str:
+    """一个 profile 的完整判读提示词：profile 的描述 + 输出契约 + 本批数据。"""
+    return (
+        f"今天是 {today}。\n\n"
+        f"{prof['analysis']}\n\n"
+        "逐条给四个字段：\n"
+        "- fresh：1-5。这条讲的事是不是最近发生的？5=今天/本周，3=最近一个月，"
+        "1=很久以前的旧闻、过时版本或常青文档。文章讲的是旧版本旧事件（哪怕今天被转载），"
+        "fresh 最多 2。\n"
+        "- credible：1-5。5=官方/论文/一手实测，3=可信媒体，1=传闻/营销。\n"
+        "- news：1=新闻/发布/事件，0=教程/观点/文档/招聘/广告。\n"
+        "- why：见下面的写法要求。\n\n"
+        + (f"why 的写法：\n{prof['enrichment']}\n\n" if prof.get("enrichment") else "")
+        + "输入（每行一个 JSON 对象）：\n"
+        + "\n".join(json.dumps(r, ensure_ascii=False) for r in rows)
+        + "\n\n只输出同样格式的 JSONL：每行一个 JSON 对象，字段 i/fresh/credible/news/why，"
+          "条数与输入一致、不许省略，不要数组、不要代码块、不要解释。"
+    )
+
+
 def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]], str]:
     """本地模型判时效/可信/是否新闻；结果缓存 7 天。失败时原样返回（不拦流程）。"""
     jcfg = cfg.get("judge", {})
@@ -1330,31 +1401,33 @@ def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]
         except ValueError:
             pass
 
+    # ── profiles：判读标准按内容形态分流（摄影不该用科技新闻的尺子）
+    profiles = load_profiles()
+    if not profiles:
+        profiles = {DEFAULT_PROFILE: {"id": DEFAULT_PROFILE, "name": "默认", "analysis": "",
+                                      "enrichment": "", "min_fresh": None,
+                                      "min_credible": None, "enabled": True}}
+    want = str(jcfg.get("default_profile") or DEFAULT_PROFILE)
+    fallback = want if want in profiles else next(iter(profiles))
+    for g in groups:
+        pid = str(g[0].get("profile") or "")
+        pid = pid if pid in profiles else fallback
+        for item in g:
+            item["profile"] = pid
+
     cloud_batches = 0
     todo = [g[0] for g in groups if g[0]["url"] not in cache]
     # 补抓时提示词里的"今天"必须是目标日，否则会按真实今天判旧闻
     today = RUN.get("day") or datetime.now().strftime("%Y-%m-%d")
 
-    def one_batch(chunk: list[dict]) -> list[dict]:
+    def one_batch(chunk: list[dict], prof: dict) -> list[dict]:
         nonlocal cloud_batches
         _budget = int(cfg.get("judge", {}).get("summary_chars") or 320)
         rows = [{"i": k, "title": it["title"][:120],
                  "summary": sample_text(it["summary"], _budget),
                  "source": it["source"], "tier": it["tier"],
                  "published": it["published"][:10]} for k, it in enumerate(chunk)]
-        prompt = (
-            f"今天是 {today}。你在给个人情报台筛选资讯，逐条判断：\n"
-            "- fresh：1-5。这条讲的事是不是最近发生的？5=今天/本周，3=最近一个月，"
-            "1=很久以前的旧闻、过时版本或常青文档（教程/文档/观点）。"
-            "如果文章讲的是旧版本、旧事件（哪怕今天被转载），fresh 最多给 2。\n"
-            "- credible：1-5。5=官方/论文/一手，3=可信媒体，1=传闻/营销。\n"
-            "- news：1=新闻/发布/事件，0=教程/观点/文档/招聘/广告。\n"
-            "- why：不超过 15 字。\n"
-            "输入（每行一个 JSON 对象）：\n"
-            + "\n".join(json.dumps(r, ensure_ascii=False) for r in rows)
-            + "\n\n只输出同样格式的 JSONL：每行一个 JSON 对象，字段 i/fresh/credible/news/why，"
-              "条数与输入一致、不许省略，不要数组、不要代码块、不要解释。"
-        )
+        prompt = profile_prompt(prof, today, rows)
         cap = min(8000, max(1200, 300 + 60 * len(chunk)))
         got = parse_rows(_post_chat([{"role": "user", "content": prompt}], tr,
                                     temperature=0.1, timeout=300, max_tokens=cap,
@@ -1392,25 +1465,34 @@ def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]
             filled += 1
         return filled
 
-    def run(chunk: list[dict]) -> None:
+    def run(chunk: list[dict], prof: dict) -> None:
         # 只有大批次才值得对半拆（拆的收益是"别一次丢一大片"）；
         # 小批次失败直接交给末尾的单条补漏，避免模型整体不可用时把调用数放大好几倍。
-        if apply(chunk, one_batch(chunk)) == 0 and len(chunk) > 12:
+        if apply(chunk, one_batch(chunk, prof)) == 0 and len(chunk) > 12:
             mid = len(chunk) // 2
-            run(chunk[:mid])
-            run(chunk[mid:])
+            run(chunk[:mid], prof)
+            run(chunk[mid:], prof)
 
-    step = batch_size(jcfg.get("batch"), 6, len(todo))
+    # 按 profile 分批：一次调用里混两种尺子，模型必然按最强的那套判
+    by_prof: dict[str, list[dict]] = {}
+    for it in todo:
+        by_prof.setdefault(it.get("profile") or fallback, []).append(it)
     done = 0
     _stage("judge", 0, len(todo))
-    for start in range(0, len(todo), step):
-        chunk = todo[start:start + step]
-        run(chunk)
-        done += len(chunk)
-        _stage("judge", done, len(todo))
+    for pid, items in by_prof.items():
+        prof = profiles.get(pid) or profiles[fallback]
+        if not prof.get("enabled", True):
+            continue
+        step = batch_size(jcfg.get("batch"), 6, len(items))
+        for start in range(0, len(items), step):
+            chunk = items[start:start + step]
+            run(chunk, prof)
+            done += len(chunk)
+            _stage("judge", done, len(todo))
     # 缺口单条补漏（最多补 24 条，避免偶发格式问题拖长整轮）
     for item in [it for it in todo if it["url"] not in cache][:24]:
-        apply([item], one_batch([item]))
+        apply([item], one_batch([item], profiles.get(item.get("profile") or fallback)
+                                or profiles[fallback]))
     now = datetime.now(timezone.utc).isoformat()
     conn.executemany(
         "INSERT OR REPLACE INTO judge(url,fresh,credible,news,why,checked) VALUES(?,?,?,?,?,?)",
@@ -1429,10 +1511,13 @@ def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]
         if drop_non_news and not j["news"]:
             dropped += 1
             continue
-        if j["fresh"] < min_fresh:
+        _p = profiles.get(lead.get("profile") or fallback) or {}
+        _mf = _p.get("min_fresh")
+        _mc = _p.get("min_credible")
+        if j["fresh"] < (int(_mf) if _mf else min_fresh):
             dropped += 1
             continue
-        if j["credible"] < min_cred:
+        if j["credible"] < (int(_mc) if _mc else min_cred):
             dropped += 1
             continue
         if strict and lead["tier"] > 2:
@@ -1824,6 +1909,7 @@ def save_digest(day: str, groups: list[list[dict]], translated: dict[str, dict],
                 "summary": lead["summary"],
                 "summary_zh": tr.get("s") or "",
                 "source": lead["source"],
+                "profile": lead.get("profile") or "",
                 "tier": lead["tier"],
                 "lang": lead["lang"],
                 "published": lead["published"],
@@ -1964,6 +2050,8 @@ def run(args: argparse.Namespace) -> int:
         for i, fut in enumerate(as_completed(futures), 1):
             results.append(fut.result())
             _stage("fetch", i, len(sources))
+    prof_of = {str(x.get("name")): str(x.get("profile") or DEFAULT_PROFILE)
+               for x in sources}
     for name, got, err in results:
         if got is None:
             health.append((name, f"失败：{err}"))
@@ -1977,6 +2065,9 @@ def run(args: argparse.Namespace) -> int:
                 if junk_n:
                     log(f"[junk] {name} 挡掉 {junk_n} 条（清单/汇总/推广体）")
                     junk_total += junk_n
+            prof_id = prof_of.get(name) or DEFAULT_PROFILE
+            for _it in got:
+                _it["profile"] = prof_id
             items.extend(got)
             health.append((name, f"{len(got)} 条"))
     for name in skipped_sources:

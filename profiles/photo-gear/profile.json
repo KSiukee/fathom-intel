@@ -1,0 +1,7 @@
+{
+  "id": "photo-gear",
+  "name": "摄影与器材",
+  "min_fresh": 3,
+  "min_credible": 2,
+  "enabled": true
+}
