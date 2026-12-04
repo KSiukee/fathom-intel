@@ -470,4 +470,26 @@ for _why, _src, _want in _FIG_CASES:
 ck("标签用原文形态", intel.fig_check_group(
     [{"title": "T", "summary": "$3B"}], "300 亿", "") == ["300亿"])
 
+# ── #39 同稿识别（通讯社复制稿不算多源佐证）
+_AP = ("NVIDIA today announced its next-generation Blackwell Ultra GPU, claiming a 40% "
+       "improvement in training throughput over the previous generation. The company said "
+       "the chips will ship in the third quarter, with major cloud providers committing to "
+       "deploy them at scale across their data centers worldwide.")
+_WIRE = [
+    {"title": "NVIDIA unveils Blackwell Ultra", "summary": _AP, "source": "A", "tier": 2, "ts": 1764800000},
+    {"title": "英伟达发布 Blackwell Ultra，训练吞吐提升 40%", "summary": _AP, "source": "B", "tier": 2, "ts": 1764800000},
+    {"title": "Nvidia's new chip promises faster training", "summary": _AP, "source": "C", "tier": 2, "ts": 1764800000},
+    {"title": "Pandas in Sichuan", "summary": "A completely different story about pandas and "
+     "bamboo forests in Sichuan province, with no overlap at all in the body text.", "source": "D", "tier": 2, "ts": 1764800000},
+]
+_d = intel.wire_dupes(_WIRE)
+ck("同稿被认出来（换了招牌的转载）", _d == {1, 2}, sorted(_d))
+ck("独立来源数只算 2", intel.indep_size(_WIRE) == 2, intel.indep_size(_WIRE))
+ck("同稿不再白拿多源加分",
+   intel.score_item(_WIRE[0], intel.indep_size(_WIRE), [], 0)
+   < intel.score_item(_WIRE[0], len(_WIRE), [], 0))
+ck("摘要太短不硬判", intel.wire_dupes([{"summary": "短"}, {"summary": "短"}]) == set())
+ck("单条组不报", intel.wire_dupes([_WIRE[0]]) == set())
+ck("完全不同的两条不误标", intel.wire_dupes([_WIRE[0], _WIRE[3]]) == set())
+
 main()

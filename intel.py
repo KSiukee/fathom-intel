@@ -772,6 +772,22 @@ FETCHERS = {"rss": fetch_rss, "hn": fetch_hn, "arxiv": fetch_arxiv,
 
 # ---------------------------------------------------------------- 聚类 / 打分
 
+def _shingles(text: str, k: int = 3) -> set[str]:
+    t = " ".join(text.split())
+    if len(t) < k:
+        return set()
+    return {t[i:i + k] for i in range(len(t) - k + 1)}
+
+
+def body_sim(a: dict, b: dict) -> float:
+    """正文相似度（3-gram Jaccard）。用来抓"换了招牌的同一份通稿"。"""
+    sa, sb = a.get("_sh"), b.get("_sh")
+    if not sa or not sb:
+        return 0.0
+    inter = len(sa & sb)
+    return inter / (len(sa) + len(sb) - inter) if inter else 0.0
+
+
 def cluster(items: list[dict]) -> list[list[dict]]:
     parent = list(range(len(items)))
 
@@ -786,16 +802,55 @@ def cluster(items: list[dict]) -> list[list[dict]]:
         if ra != rb:
             parent[rb] = ra
 
+    for it in items:                      # 正文指纹只算一次
+        it["_sh"] = _shingles(_body_key(it)) if len(_body_key(it)) >= 120 else set()
     for i in range(len(items)):
         for j in range(i + 1, len(items)):
             if items[i]["url"] and items[i]["url"] == items[j]["url"]:
                 union(i, j)
             elif title_sim(items[i]["title"], items[j]["title"]) >= 0.62:
                 union(i, j)
+            elif body_sim(items[i], items[j]) >= 0.72:
+                # 标题起得不一样、正文是同一份（通讯社通稿）——原来这种会变成两条卡
+                union(i, j)
     groups: dict[int, list[dict]] = {}
     for i, item in enumerate(items):
         groups.setdefault(find(i), []).append(item)
     return list(groups.values())
+
+
+def _body_key(item: dict) -> str:
+    """用于比"是不是同一篇通稿"的正文指纹：去 HTML、压空白、取前 400 字。"""
+    raw = strip_html(f"{item.get('summary') or ''}")
+    return " ".join(raw.lower().split())[:400]
+
+
+def wire_dupes(group: list[dict], ratio: float = 0.78) -> set[int]:
+    """找出组里"同一份稿、换了招牌"的条目（通讯社复制稿）。
+
+    为什么重要：`score_item` 有 `(cluster_size-1)*2.5` 的"多源佐证"加分。
+    同一份 AP 稿被三家转载、各自起个标题，看起来像"三家独立报道"，
+    其实只有一家 —— 白拿 +5 分，还会把可信度打分带偏。
+    """
+    if len(group) < 2:
+        return set()
+    dup: set[int] = set()
+    keys = [_body_key(i) for i in group]
+    for j in range(1, len(group)):
+        if not keys[j] or len(keys[j]) < 80:
+            continue              # 摘要太短的没法判，宁可不标
+        for i in range(j):
+            if i in dup or not keys[i] or len(keys[i]) < 80:
+                continue
+            if difflib.SequenceMatcher(None, keys[i], keys[j]).ratio() >= ratio:
+                dup.add(j)
+                break
+    return dup
+
+
+def indep_size(group: list[dict]) -> int:
+    """独立来源数 = 组大小 − 复制稿数（至少 1）。"""
+    return max(1, len(group) - len(wire_dupes(group)))
 
 
 def score_item(item: dict, cluster_size: int, keywords: list[str], now: float) -> float:
@@ -1601,8 +1656,13 @@ def render_card(group: list[dict], translated: dict[str, dict], compact: bool = 
     extra = ""
     if len(group) > 1:
         extra = "<details><summary>其他来源</summary>" + "".join(
-            f"<div class='sum-orig'><a href='{esc(safe_link(i['url']))}' target='_blank' rel='noopener'>{esc(i['source'])}</a> · {esc(i['title'])}</div>"
+            f"<div class='sum-orig'><a href='{esc(safe_link(i['url']))}' target='_blank' rel='noopener'>{esc(i['source'])}</a> · {esc(i['title'])}"
+            + (" <span class='tag'>同稿</span>" if i.get("wire") else "") + "</div>"
             for i in group[1:5]) + "</details>"
+    _wires = sum(1 for i in group if i.get("wire"))
+    if _wires:
+        tags += (f"<span class='tag' title='同稿转载不计入多源佐证'>"
+                 f"同稿 ×{_wires}</span>")
     if lead.get("fig_warn"):
         tags += (f"<span class='tag warn' title='这些数字在原文里找不到："
                  f"{esc('、'.join(lead['fig_warn']))}'>⚠ 数字待核</span>")
@@ -1767,7 +1827,10 @@ def save_digest(day: str, groups: list[list[dict]], translated: dict[str, dict],
                 "tier": lead["tier"],
                 "lang": lead["lang"],
                 "published": lead["published"],
-                "score": score_item(lead, len(group), keywords, now_utc().timestamp()),
+                "score": score_item(lead, indep_size(group), keywords,
+                                    now_utc().timestamp()),
+                "indep": indep_size(group),
+                "wire": bool(lead.get("wire")),
                 "keywords": keyword_hits(lead, keywords),
                 "image": lead.get("image", ""),
                 "fig_warn": lead.get("fig_warn") or [],
@@ -1817,7 +1880,7 @@ def write_last_run(day: str, groups: list[list[dict]], tr_note: str,
                    health: list[tuple[str, str]], keywords: list[str],
                    judge_note: str = "", skipped_old: int = 0,
                    category: str = "", junk_dropped: int = 0,
-                   fig_warn: int = 0) -> None:
+                   fig_warn: int = 0, wire_dropped: int = 0) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     data = {
         "finished_at": datetime.now().isoformat(timespec="seconds"),
@@ -1830,6 +1893,7 @@ def write_last_run(day: str, groups: list[list[dict]], tr_note: str,
         "category": category,
         "junk_dropped": junk_dropped,     # 入库前被规则挡掉的"不是新闻"
         "fig_warn": fig_warn,             # 摘要里在原文找不到的数字（条数）
+        "wire_dropped": wire_dropped,     # 判为"同稿转载"的条数
         "health": [{"name": n, "state": s} for n, s in health],
         "keywords": keywords,
     }
@@ -1966,10 +2030,19 @@ def run(args: argparse.Namespace) -> int:
             unique.append(item)
 
     groups = cluster(unique)
+    # 同稿标记（通讯社复制稿）：标在组员上，渲染显示、评分按"独立来源数"算
+    wire_n = 0
+    for g in groups:
+        for j in wire_dupes(g):
+            g[j]["wire"] = True
+            wire_n += 1
+    if wire_n:
+        log(f"[wire] {wire_n} 条判为同稿（换招牌的转载，不计入多源佐证）")
     now = as_of          # 补抓时"现在"= 目标日 23:59，否则等于真实当前时间
     scored = []
     for group in groups:
-        best = max(score_item(i, len(group), keywords, now) for i in group)
+        _n_indep = indep_size(group)
+        best = max(score_item(i, _n_indep, keywords, now) for i in group)
         scored.append((best, group))
     scored.sort(key=lambda x: -x[0])
     groups = pick_groups(scored, sources, cfg)
@@ -2035,7 +2108,7 @@ def run(args: argparse.Namespace) -> int:
         else:
             write_last_run(day, groups, tr_note, health, keywords, judge_note,
                            skipped_old=skipped_old, category=category,
-        junk_dropped=junk_total, fig_warn=fig_warn_n)
+        junk_dropped=junk_total, fig_warn=fig_warn_n, wire_dropped=wire_n)
     except OSError as exc:
         # 简报与 digest 都已经写好了，这里失败只是"状态文件没更新"，不该报抓取失败
         log(f"[run] 写状态文件失败（数据已保存）：{type(exc).__name__}: {exc}")
