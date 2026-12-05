@@ -1578,15 +1578,78 @@ def focus_or_open(url: str) -> None:
     open_window(url)
 
 
+def _place_window(hwnd: int, want: tuple[int, int] = (1460, 1000)) -> bool:
+    """把窗口摆到固定大小与位置。
+
+    为什么要主动摆：Edge 会把上次的窗口尺寸写进自己的配置并在下次恢复，
+    `--window-size` 未必压得住（开发时用 headless 截过小图，正式窗口就被记成小尺寸）。
+    尺寸按**工作区**截断，别比屏幕还大。
+    """
+    if not hwnd or os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+        class RECT(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                        ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+        work = RECT()
+        user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(work), 0)  # SPI_GETWORKAREA
+        avail_w = max(640, work.right - work.left - 60)
+        avail_h = max(480, work.bottom - work.top - 60)
+        w = min(want[0], avail_w)
+        h = min(want[1], avail_h)
+        x = work.left + max(0, (work.right - work.left - w) // 2)
+        y = work.top + max(0, (work.bottom - work.top - h) // 2)
+        user32.ShowWindow(hwnd, 9)                                   # SW_RESTORE
+        user32.MoveWindow(hwnd, x, y, w, h, True)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _place_window_later(seconds: float = 15.0) -> None:
+    """开窗口是异步的：轮询等它出现，再摆正（只摆一次，之后用户自己拖）。"""
+    import threading
+    import time as _t
+
+    def run() -> None:
+        deadline = _t.time() + seconds
+        while _t.time() < deadline:
+            hwnd = _find_window()
+            if hwnd:
+                _place_window(hwnd)
+                return
+            _t.sleep(0.4)
+
+    threading.Thread(target=run, daemon=True).start()
+
+
 def open_window(url: str) -> None:
-    """优先用 Edge 的应用窗口（看起来像桌面软件），没有就用默认浏览器。"""
+    """优先用 Edge 的应用窗口（看起来像桌面软件），没有就用默认浏览器。
+
+    关于窗口尺寸：**不能靠 --window-size**。Edge 会把上次的窗口尺寸写进配置，
+    下次直接恢复，参数压不住（开发时用 headless 截过小图，正式窗口就被带窄了）。
+    所以真正兜底的是 _place_window_later()：开完窗口再由本程序摆正。
+
+    也**不要**给独立的 --user-data-dir：空白配置会让 Edge 弹「登录/同步你的浏览数据」，
+    对用户是纯打扰。共用默认配置反而安静（本来就已经登录了）。
+    """
     candidates = [
         Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
         Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
     ]
     for exe in candidates:
         if exe.exists():
-            subprocess.Popen([str(exe), f"--app={url}", "--window-size=1460,1000"])
+            subprocess.Popen([
+                str(exe), f"--app={url}",
+                "--window-size=1460,1000",
+                "--no-first-run", "--no-default-browser-check",
+            ])
+            _place_window_later()
             return
     webbrowser.open(url)
 
