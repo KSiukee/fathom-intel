@@ -32,12 +32,37 @@ class _MEMSTAT(ctypes.Structure):
                 ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
 
 
+def _gib(n_bytes: float) -> float:
+    """字节 → GiB（Windows、显卡厂商都用这个口径；除以 1e9 会显示成 17.1 这种怪数）。"""
+    return round(n_bytes / (1024 ** 3), 1)
+
+
+def marketed(gib: float) -> float:
+    """7.9 → 8.0（贴近标称值）。阈值判断必须用它：8GB 的卡实测往往只有 7.9 GiB，
+    直接拿 7.9 去比 `>= 8` 会把它错判成低一档。16GB 卡报 15.9、32GB 内存报 31.8 同理。
+
+    实测值比标称值低 1~2% 是常态（硬件保留），所以四舍五入就能落回标称值。
+    用半上取整（不用 round 的「银行家舍入」，否则 6.5 会变成 6）。
+    """
+    if gib <= 0:
+        return 0.0
+    return float(int(gib + 0.5))
+
+
+def size_label(gib: float) -> str:
+    """15.9 → "16GB"（贴近标称值），6.2 → "6.2GB"。"""
+    if gib <= 0:
+        return "0"
+    near = round(gib)
+    return f"{near}GB" if abs(gib - near) <= 0.6 else f"{gib:.1f}GB"
+
+
 def ram_gb() -> float:
     try:
         m = _MEMSTAT()
         m.dwLength = ctypes.sizeof(_MEMSTAT)
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
-            return round(m.ullTotalPhys / 1e9, 1)
+            return _gib(m.ullTotalPhys)
     except (AttributeError, OSError):
         pass
     return 0.0
@@ -68,7 +93,7 @@ def gpus() -> list[dict]:
                 continue
         if vram <= 0 or _FAKE.search(name):
             continue
-        out.append({"name": name, "vram_gb": round(vram / 1e9, 1)})
+        out.append({"name": name, "vram_gb": _gib(vram)})
     out.sort(key=lambda g: -g["vram_gb"])
     return out
 
@@ -78,18 +103,19 @@ def probe() -> dict:
     cores = os.cpu_count() or 0
     mem = ram_gb()
     gs = gpus()
-    vram = gs[0]["vram_gb"] if gs else 0.0
+    vram = marketed(gs[0]["vram_gb"]) if gs else 0.0
+    mem_mkt = marketed(mem)
     gpu_name = gs[0]["name"] if gs else "（没检测到独立显卡）"
 
     # 档位：先看显存，再退到内存（内存够也能纯 CPU 跑，只是慢）
-    if vram >= 8 and mem >= 16:
+    if vram >= 8 and mem_mkt >= 16:
         tier, label, rec = 3, "够用", "qwen3-8b-q4"
         note = "显存和内存都够，8B 可以整块放进显卡"
-    elif vram >= 4 or mem >= 16:
+    elif vram >= 4 or mem_mkt >= 16:
         tier, label, rec = 2, "偏紧", "qwen3-4b-q4"
         note = ("显存 4–8GB：8B 会有一部分跑 CPU，慢但能用；建议 4B"
                 if vram < 8 else "没有独显，但内存够 16GB：纯 CPU 跑 4B 还行，8B 会很慢")
-    elif mem >= 8:
+    elif mem_mkt >= 8:
         tier, label, rec = 1, "吃力", ""
         note = "没独显、内存也不宽裕：本地模型会很慢，建议直接用云端（一天几分钱）"
     else:
@@ -98,6 +124,8 @@ def probe() -> dict:
 
     return {
         "cpu": cores, "ram_gb": mem,
+        "vram_label": size_label(vram), "ram_label": size_label(mem),
+        "best_vram_raw": gs[0]["vram_gb"] if gs else 0.0, "ram_raw": mem,
         "gpus": gs, "best_vram": vram, "gpu_name": gpu_name,
         "tier": tier, "tier_label": label, "recommend": rec, "note": note,
     }
@@ -106,7 +134,7 @@ def probe() -> dict:
 def fit(entry: str, cfg: dict) -> tuple[str, str]:
     """某个下载项在这台机器上「合不合适」。返回 (ok|tight|bad, 一句原因)。"""
     p = probe()
-    vram, mem = p["best_vram"], p["ram_gb"]
+    vram, mem = marketed(p["best_vram"]), marketed(p["ram_gb"])
     need = {
         "qwen3-8b-q4": (8.0, 16.0, "8B Q4 需要 8GB 以上显存"),
         "qwen3-4b-q4": (4.0, 8.0, "4B Q4 需要 4GB 显存或 8GB 内存"),

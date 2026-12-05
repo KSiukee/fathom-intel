@@ -652,4 +652,22 @@ ck("localhost 也算本地", _about({"translate": {"base_url": "http://localhost
 ck("在线 LLM 关着 → 深挖判本地", _rb["深挖简报"]["local"] is True)
 ck("抓取/搜索永远在线", _rb["抓取信源"]["local"] is False and _rb["搜索补料"]["local"] is False)
 
+# ── 单位与档位边界：GiB 口径 + 标称化
+ck("GiB 换算：16GB 卡实测 15.9", _si.marketed(15.9) == 16.0, _si.marketed(15.9))
+ck("GiB 换算：8GB 卡实测 7.9", _si.marketed(7.9) == 8.0, _si.marketed(7.9))
+ck("7.4 归到 7（不硬凑成 8）", _si.marketed(7.4) == 7.0, _si.marketed(7.4))
+ck("6.5 归到 7（不是银行家舍入的 6）", _si.marketed(6.5) == 7.0, _si.marketed(6.5))
+ck("标签贴标称值", _si.size_label(15.9) == "16GB" and _si.size_label(7.9) == "8GB", _si.size_label(15.9))
+_ram, _gpus = _si.ram_gb, _si.gpus
+try:
+    # 关键回归：8GB 卡实测 7.9 GiB，不能被判成低一档
+    _si.gpus = lambda: [{"name": "NVIDIA GeForce RTX 4060", "vram_gb": 7.9}]
+    _si.ram_gb = lambda: 31.8
+    _p = _si.probe()
+    ck("7.9GiB 的 8GB 卡 → 仍是「够用」", _p["tier"] == 3 and _p["recommend"] == "qwen3-8b-q4", _p["tier_label"])
+    ck("7.9GiB 的卡 → 8B 判 ok", _si.fit("qwen3-8b-q4", {})[0] == "ok")
+    ck("8GB 卡显示成 8GB", _p["vram_label"] == "8GB", _p["vram_label"])
+finally:
+    _si.ram_gb, _si.gpus = _ram, _gpus
+
 main()

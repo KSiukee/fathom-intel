@@ -1348,8 +1348,8 @@ async function loadAbout() {
     ${rows}
     <div style="display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)">
       <span style="flex:0 0 96px;color:var(--ink-soft)">这台机器</span>
-      <span style="flex:1">${esc(hw.gpu_name || "?")}（${hw.best_vram}GB 显存）
-        · ${hw.ram_gb}GB 内存 · ${hw.cpu} 核 → ${esc(hw.tier_label || "")}</span>
+      <span style="flex:1">${esc(hw.gpu_name || "?")}（${hw.vram_label || hw.best_vram + "GB"} 显存）
+        · ${hw.ram_label || hw.ram_gb + "GB"} 内存 · ${hw.cpu} 核 → ${esc(hw.tier_label || "")}</span>
     </div>
     <div style="padding:6px 0;border-bottom:1px solid var(--line)">
       <span style="color:var(--ink-soft)">数据目录</span>
@@ -1407,7 +1407,7 @@ async function refreshDownloads() {
   let hwLine = "";
   if (hw.gpu_name) {
     hwLine = `<div class="fhint" style="margin:2px 0 6px">
-      这台机器：<b>${esc(hw.gpu_name)}</b>（${hw.best_vram}GB 显存）· ${hw.ram_gb}GB 内存 · ${hw.cpu} 核
+      这台机器：<b>${esc(hw.gpu_name)}</b>（${hw.vram_label || hw.best_vram + "GB"} 显存）· ${hw.ram_label || hw.ram_gb + "GB"} 内存 · ${hw.cpu} 核
       → <b>${esc(hw.tier_label || "")}</b>${hw.recommend ? "，推荐 " + esc(hw.recommend) : ""}
     </div>`;
   }
