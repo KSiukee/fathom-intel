@@ -1230,8 +1230,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/quit":
             # 绿色版：关窗口不等于退出，这里给一个明确的退出口（否则只能进任务管理器）
             self.send_json({"ok": True})
-            threading.Thread(target=lambda: (time.sleep(0.4), os._exit(0)),
-                             daemon=True).start()
+
+            def _bye() -> None:
+                time.sleep(0.3)
+                close_windows()        # 连窗口一起关，不然任务栏会攒一排
+                time.sleep(0.5)
+                os._exit(0)
+
+            threading.Thread(target=_bye, daemon=True).start()
             return
         if self.path == "/api/deepen":
             body = self._body()
@@ -1523,6 +1529,40 @@ def _win32_single_instance() -> bool:
         return ctypes.get_last_error() != 183   # 183 = ERROR_ALREADY_EXISTS
     except Exception:  # noqa: BLE001
         return True
+
+
+def close_windows() -> int:
+    """把属于本程序的 Edge 应用窗口全部关掉（WM_CLOSE，不是杀进程）。
+
+    为什么需要：以前「退出程序」只 os._exit 杀服务进程，窗口还留在任务栏上；
+    反复启动就攒成一排窗口（踩过：刷出 8 个）。窗口标题是 `Fathom · 个人简报`。
+    """
+    if os.name != "nt":
+        return 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        WM_CLOSE = 0x0010
+        hit = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def cb(hwnd, _lp):
+            n = user32.GetWindowTextLengthW(hwnd)
+            if n <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(n + 1)
+            user32.GetWindowTextW(hwnd, buf, n + 1)
+            t = buf.value
+            if t.startswith("Fathom ·") and "harness" not in t.lower():
+                user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+                hit.append(hwnd)
+            return True
+
+        user32.EnumWindows(cb, 0)
+        return len(hit)
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 def _find_window() -> int:

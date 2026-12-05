@@ -278,6 +278,33 @@ body:has(.ttsbar.on) .drawer-body{padding-bottom:108px}
 .fcheck input{accent-color:var(--accent)}
 /* 通用 .modal-body label 是竖排的（标签在上），勾选行得横排——优先级要压过它 */
 .modal-body label.fcheck{flex-direction:row;align-items:center;margin:0;color:var(--ink-soft);font-size:12.5px}
+
+/* 多源佐证徽标 */
+.chip.multi{background:transparent;border-color:var(--accent);color:var(--accent)}
+/* 键盘选中 */
+.card.sel{outline:2px solid var(--accent);outline-offset:2px}
+/* 紧凑模式：同屏多看一倍 */
+body.compact .card{padding:8px 12px;margin-bottom:6px}
+body.compact .card .thumb,body.compact .card .orig,body.compact .card .sum{display:none}
+body.compact .card h3{font-size:14.5px;margin:0 0 2px;line-height:1.35}
+body.compact .card .chips{margin:0;gap:5px}
+body.compact .card .chips .chip.judge,
+body.compact .card .chips .chip:not(.src):not(.date):not(.multi){display:none}
+body.compact .card .links{border-top:0;margin-top:2px;padding-top:0}
+/* 今天最值得读 */
+.pick{padding:6px 2px;border-bottom:1px dashed var(--line);cursor:pointer;display:flex;gap:6px}
+.pick:hover b{color:var(--accent)}
+.pick i{color:var(--weak);font-style:normal;flex:0 0 auto}
+.pick b{font-weight:500;font-size:12.5px;line-height:1.5}
+/* 来源/关键词筛选面板 */
+.fpanel{position:fixed;right:18px;top:70px;z-index:60;width:min(420px,92vw);max-height:70vh;overflow:auto;
+  background:var(--paper);border:1px solid var(--line);border-radius:8px;box-shadow:0 12px 40px rgba(0,0,0,.35);padding:10px 12px}
+.fp-head{display:flex;align-items:center;gap:6px;margin-bottom:6px;font-size:13px}
+.fp-grp{font-size:11px;letter-spacing:.1em;color:var(--weak);margin:8px 0 4px}
+.fp-item{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;margin:2px 3px 2px 0;
+  border:1px solid var(--line);border-radius:999px;font-size:12px;cursor:pointer;user-select:none}
+.fp-item.on{border-color:var(--accent);color:var(--accent)}
+.fp-item small{color:var(--weak);font-size:10px}
 </style>
 </head>
 <body>
@@ -323,12 +350,15 @@ body:has(.ttsbar.on) .drawer-body{padding-bottom:108px}
         <option value="time">最新发布</option>
       </select>
       <label class="toggle"><input type="checkbox" id="onlyNews" checked> 只看要闻</label>
+      <label class="toggle" title="一屏看更多（快捷键 Z）"><input type="checkbox" id="compact"> 紧凑</label>
+      <button class="btn" id="openFilter" title="按来源 / 关键词多选筛选">筛选</button>
       <span id="count"></span>
     </div>
     <div id="list"></div>
   </main>
   <aside class="right">
     <div class="side-h">今日</div><div id="stats"></div>
+    <div class="side-h">今天最值得读</div><div id="top3"></div>
     <div class="side-h">关键词 <button class="mini" id="editTopics">管理</button></div><div class="kw" id="kw"></div>
     <div class="side-h">关于</div>
     <p class="hint">本地抓取 · 本地 Qwen3.5-9B（翻译/判别/深挖）· 原文与译文并列保留。抓取在后台跑，约 1 分钟。</p>
@@ -567,9 +597,19 @@ body:has(.ttsbar.on) .drawer-body{padding-bottom:108px}
   <div class="ask-bar"><input id="askInput" placeholder="就这篇问点什么…（会自己搜资料 + 开思考，约 1–2 分钟）"><button class="btn" id="askClear" title="清空这篇的问答历史">清空</button><button class="btn primary" id="askBtn">问</button></div>
 </div>
 <div class="toast" id="toast"></div>
+<div class="fpanel" id="fpanel" hidden>
+  <div class="fp-head"><b>按来源 / 关键词筛选</b>
+    <span class="spacer"></span>
+    <button class="mini" id="fpClear">清空</button>
+    <button class="mini" id="fpClose">关闭</button>
+  </div>
+  <div class="fp-body" id="fpBody"></div>
+</div>
+
 <script>
 const $ = (s) => document.querySelector(s);
-const state = { data: null, date: "", filter: "", view: "today", stars: new Set(), starClusters: [], sort: localStorage.getItem("intel-sort") || "score" };
+const state = { data: null, date: "", filter: "", view: "today", stars: new Set(), starClusters: [], sort: localStorage.getItem("intel-sort") || "score",
+  sel: -1, selSrc: new Set(), selKw: new Set() };
 const tierName = {1: "一手", 2: "媒体", 3: "社区"};
 
 function toast(msg, ms = 3200) {
@@ -669,6 +709,7 @@ function renderStats() {
   if (ol) ol.onclick = (e) => { e.preventDefault(); openLedger(); };
   const kws = (lr.keywords || []).slice(0, 12);
   $("#kw").innerHTML = kws.map((k) => `<span>${esc(k)}</span>`).join("");
+  renderTop3();
 }
 
 function renderList() {
@@ -678,6 +719,12 @@ function renderList() {
   const list = source.filter((c) => {
     const judged = c.fresh != null;
     if (onlyNews && judged && (c.news === 0 || c.fresh < 3 || c.credible < 2)) return false;
+    if (state.selSrc.size && !state.selSrc.has(c.source)) return false;
+    if (state.selKw.size) {
+      const own = (c.keywords || []).map((k) => String(k).toLowerCase());
+      const hit = [...state.selKw].some((k) => own.includes(String(k).toLowerCase()));
+      if (!hit) return false;
+    }
     if (!state.filter) return true;
     const hay = `${c.title} ${c.title_zh} ${c.summary} ${c.summary_zh} ${c.source}`.toLowerCase();
     return hay.includes(state.filter.toLowerCase());
@@ -700,11 +747,17 @@ function renderList() {
     const sum = c.summary_zh || c.summary || "";
     const links = (c.links || []).map((l) => `<a href="${esc(safeHref(l.url))}" target="_blank" rel="noopener">${esc(l.source)}</a>`).join("");
     const kw = (c.keywords || []).slice(0, 3).map((k) => `<span class="chip">${esc(k)}</span>`).join("");
-    return `<article class="card">
+    // 同一家报道两次不算多源：按「去重后的来源名」算
+    const srcNames = [...new Set((c.links || []).map((l) => l.source).filter(Boolean))];
+    const nSrc = Math.max(c.indep || 1, srcNames.length);
+    const multi = nSrc > 1
+      ? `<span class="chip multi" title="${esc(srcNames.slice(0, 8).join("、"))}">${nSrc} 源</span>`
+      : "";
+    return `<article class="card" data-cid="${esc(c.cid)}">
       ${c.image ? `<img class="thumb" src="${esc(safeHref(c.image))}" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ""}
       <h3>${esc(title)}</h3>${orig}
       <div class="chips">
-        <span class="chip src">${esc(c.source)}</span>
+        <span class="chip src">${esc(c.source)}</span>${multi}
         <span class="chip">${tierName[c.tier] || "媒体"}</span>
         <span class="chip date">${fmtTime(c.published)}</span>
         ${c.fresh ? `<span class="chip judge" title="${esc(c.why || "")}">时效 ${c.fresh}/5 · 可信 ${c.credible}/5</span>` : ""}${kw}
@@ -717,6 +770,7 @@ function renderList() {
       </div>
     </article>`;
   }).join("");
+  state.sel = -1;
   box.querySelectorAll(".card").forEach((el) => el.addEventListener("click", (e) => {
     if (e.target.tagName === "A") return;
     el.classList.toggle("open");
@@ -1839,6 +1893,106 @@ $("#sort").onchange = (e) => {
   localStorage.setItem("intel-sort", state.sort);
   renderList();
 };
+
+// ---------------------------------------------------------------- 紧凑 / 键盘 / 最值得读 / 筛选
+const COMPACT_KEY = "intel-compact";
+function applyCompact(on) {
+  document.body.classList.toggle("compact", !!on);
+  const cb = $("#compact");
+  if (cb) cb.checked = !!on;
+  try { localStorage.setItem(COMPACT_KEY, on ? "1" : "0"); } catch (e) {}
+}
+function cards() { return [...document.querySelectorAll("#list .card")]; }
+function selectCard(i) {
+  const arr = cards();
+  if (!arr.length) return;
+  state.sel = Math.max(0, Math.min(arr.length - 1, i));
+  arr.forEach((el, k) => el.classList.toggle("sel", k === state.sel));
+  arr[state.sel].scrollIntoView({ block: "nearest" });
+}
+function curCard() { return cards()[state.sel] || null; }
+
+document.addEventListener("keydown", (e) => {
+  const t = e.target;
+  if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" ||
+            t.tagName === "SELECT" || t.isContentEditable)) {
+    if (e.key === "Escape") t.blur();
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key;
+  if (k === "j" || k === "ArrowDown") { e.preventDefault(); selectCard(state.sel + 1); return; }
+  if (k === "k" || k === "ArrowUp") { e.preventDefault(); selectCard(state.sel - 1); return; }
+  if (k === "z") { applyCompact(!document.body.classList.contains("compact")); return; }
+  if (k === "/") { e.preventDefault(); $("#q").focus(); return; }
+  const el = curCard();
+  if (!el) return;
+  if (k === "o" || k === "Enter") {
+    const a = el.querySelector(".links a");
+    if (a) window.open(a.href, "_blank", "noopener");
+    return;
+  }
+  if (k === "s") { const b = el.querySelector(".starbtn"); if (b) b.click(); return; }
+  if (k === "d") { const b = el.querySelector(".deepen"); if (b) b.click(); return; }
+  if (k === "t") { const b = el.querySelector(".tts"); if (b) b.click(); return; }
+});
+
+function renderTop3() {
+  const box = $("#top3");
+  if (!box) return;
+  const list = ((state.data || {}).clusters || []).filter((c) => c.news !== 0);
+  const top = list.slice().sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, 3);
+  box.innerHTML = top.length
+    ? top.map((c, i) => `<div class="pick" data-cid="${esc(c.cid)}" title="${esc(c.why || "")}">
+        <i>${i + 1}</i><b>${esc(c.title_zh || c.title)}</b></div>`).join("")
+    : `<div class="hint">还没有数据</div>`;
+}
+document.addEventListener("click", (e) => {
+  const pick = e.target.closest("#top3 .pick");
+  if (!pick) return;
+  const el = document.querySelector(`#list .card[data-cid="${pick.dataset.cid}"]`);
+  if (!el) { toast("这条不在当前筛选结果里"); return; }
+  el.scrollIntoView({ block: "center", behavior: "smooth" });
+  const arr = cards();
+  state.sel = arr.indexOf(el);
+  arr.forEach((x) => x.classList.toggle("sel", x === el));
+});
+
+function fpBuild() {
+  const body = $("#fpBody");
+  if (!body) return;
+  const cl = (state.data || {}).clusters || [];
+  const sc = new Map(), kws = new Map();
+  cl.forEach((c) => {
+    sc.set(c.source, (sc.get(c.source) || 0) + 1);
+    (c.keywords || []).forEach((k) => kws.set(k, (kws.get(k) || 0) + 1));
+  });
+  const mk = (arr, set, kind) => arr.map(([k, n]) =>
+    `<span class="fp-item${set.has(k) ? " on" : ""}" data-kind="${kind}" data-v="${esc(k)}">${esc(k)}<small>${n}</small></span>`).join("");
+  body.innerHTML =
+    `<div class="fp-grp">来源</div>` + mk([...sc].sort((a, b) => b[1] - a[1]), state.selSrc, "src") +
+    `<div class="fp-grp">关键词</div>` +
+    mk([...kws].sort((a, b) => b[1] - a[1]).slice(0, 40), state.selKw, "kw");
+}
+$("#openFilter").onclick = () => {
+  const p = $("#fpanel");
+  p.hidden = !p.hidden;
+  if (!p.hidden) fpBuild();
+};
+$("#fpClose").onclick = () => { $("#fpanel").hidden = true; };
+$("#fpClear").onclick = () => { state.selSrc.clear(); state.selKw.clear(); fpBuild(); renderList(); };
+document.addEventListener("click", (e) => {
+  const it = e.target.closest(".fp-item");
+  if (!it) return;
+  const v = it.dataset.v;
+  const set = it.dataset.kind === "src" ? state.selSrc : state.selKw;
+  if (set.has(v)) set.delete(v); else set.add(v);
+  it.classList.toggle("on");
+  renderList();
+});
+$("#compact").onchange = (e) => applyCompact(e.target.checked);
+applyCompact((() => { try { return localStorage.getItem(COMPACT_KEY) === "1"; } catch (e) { return false; } })());
+
 // ---------------------------------------------------------------- 外观（主题）
 const THEME_KEY = "intel-theme";
 const mqDark = window.matchMedia("(prefers-color-scheme: dark)");
@@ -1923,7 +2077,9 @@ $("#obStart").onclick = dismissOnboarding;
 $("#obSettings").onclick = async () => { await dismissOnboarding(); $("#openSettings").click(); };
 
 loadCategories();
-load().then(() => {
+// ?date=2026-12-03 直接看某一天（排查/截图用）
+const _wantDay = new URLSearchParams(location.search).get("date") || "";
+load(_wantDay).then(() => {
   lastStamp = (state.data.last_run || {}).finished_at || "";
   const q = new URLSearchParams(location.search);
   if (q.get("deepen")) openDeepen(q.get("deepen"), "");
@@ -1932,6 +2088,8 @@ load().then(() => {
   const _sec = q.get("settings");
   if (_sec && _sec !== "1") setSettingsSection(_sec);   // ?settings=about 直达某一页
 }
+  if (q.get("compact") === "1") applyCompact(true);        // QA/截图用
+  if (q.get("filter") === "1") { $("#fpanel").hidden = false; fpBuild(); }
   if (q.get("topics")) openTopics();
   if (q.get("assistant")) openAssistant();
   // 今天还没有数据就自动补一次（每天最多一次；不想自动抓就在 config 里关 fetch.on_open）
