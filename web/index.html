@@ -293,14 +293,18 @@ body.compact .card{display:grid;grid-template-columns:minmax(0,1fr) auto;
 body.compact .card .thumb,body.compact .card .orig{display:none}
 body.compact .card h3{grid-area:h;font-size:14.5px;margin:0;line-height:1.4;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-body.compact .card .chips{grid-area:chips;margin:0;display:flex;gap:4px;flex-wrap:nowrap}
+body.compact .card .chips{grid-area:chips;margin:0;display:flex;gap:4px;flex-wrap:nowrap;
+  justify-self:end;justify-content:flex-end}
 /* 标签只留「源 / N源 / 时间」，其余挤不下 */
 body.compact .card .chips .chip.judge,
 body.compact .card .chips .chip:not(.src):not(.date):not(.multi){display:none}
 body.compact .card .sum{grid-area:sum;margin:0;font-size:12.5px;color:var(--ink-soft);
   line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 body.compact .card .links{grid-area:acts;margin:0;padding:0;border-top:0;
-  display:flex;gap:5px;align-items:center}
+  display:flex;gap:5px;align-items:center;justify-self:end;justify-content:flex-end}
+/* 按钮宽窄不一也会抖：给固定最小宽度，四个一排才齐 */
+body.compact .card .links .tts,body.compact .card .links .read,
+body.compact .card .links .deepen{min-width:34px;text-align:center}
 body.compact .card .links > a{display:none}   /* 源名已经是标签了，别重复 */
 body.compact .card .links .deepen{margin-left:0}
 /* 今天最值得读 */
