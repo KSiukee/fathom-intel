@@ -387,7 +387,8 @@ body:has(.ttsbar.on) .drawer-body{padding-bottom:108px}
                 <span class="fhint" id="dlHint" style="margin:0">检查中…</span>
               </span></div>
             <div id="dlBox" style="margin:2px 0 6px"></div>
-            <div class="fhint">只下「推理引擎 + 模型」两件。语音不需要本地模型——它走云端 MOSS。</div>
+            <div class="fhint">四件可选：<b>离线 TTS 引擎</b> + <b>中文声线</b>（语音不联网）、
+              <b>llama.cpp</b> + <b>本地模型</b>（翻译/判别不联网）。都不下也能用——走云端。</div>
           </div>
 
           <div class="set-sec" data-sec="fetch">
@@ -1183,6 +1184,7 @@ document.querySelectorAll("#batchSeg .btn").forEach((b) => {
 
 $("#openSettings").onclick = async () => {
   setModal.classList.add("on");
+  refreshDownloads();          // 本地推理那几行（引擎/声线/模型）
   $("#setMsg").textContent = "读取配置…";
   const cfg = await (await fetch("/api/settings")).json();
   const ds = cfg.deepseek || {}, lm = cfg.local_model || {}, j = cfg.judge || {};
