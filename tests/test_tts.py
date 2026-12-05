@@ -169,4 +169,13 @@ ck("不念 URL", "https://" not in _sc)
 ck("空简报返回空", tts.script_for_brief({}) == "")
 ck("错误简报返回空", tts.script_for_brief({"error": "x"}) == "")
 
+# ── 离线语音（sherpa-onnx）
+import localtts as _lt
+_r = _lt.available({"moss": {}})
+ck("离线没开时不可用", _r[0] is False and "未开启" in _r[1], _r)
+_r2 = _lt.available({"moss": {"offline": True}})
+ck("返回 (bool, 原因) 结构", isinstance(_r2, tuple) and isinstance(_r2[0], bool) and isinstance(_r2[1], str), _r2)
+ck("中文路径必须被识别出来", _lt._is_ascii(Path("C:/a/b")) is True and _lt._is_ascii(Path("D:/情报台")) is False)
+ck("摆渡目录是纯 ASCII", _lt._is_ascii(_lt.STAGE), str(_lt.STAGE))
+
 raise SystemExit(1 if FAIL else 0)

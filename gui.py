@@ -1000,6 +1000,10 @@ class Handler(BaseHTTPRequestHandler):
             day = urllib.parse.parse_qs(parsed.query).get("date", [""])[0]
             self.send_json(digest(day or None))
             return
+        if parsed.path == "/api/models/status":
+            import downloader as dl
+            self.send_json(dl.status())
+            return
         if parsed.path == "/api/settings":
             self.send_json(public_settings())
             return
@@ -1057,7 +1061,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             raw = path.read_bytes()
             self.send_response(200)
-            self.send_header("Content-Type", "audio/mpeg")
+            _ct = "audio/wav" if path.suffix.lower() == ".wav" else "audio/mpeg"
+            self.send_header("Content-Type", _ct)
             self.send_header("Cache-Control", "public, max-age=604800")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
@@ -1304,6 +1309,19 @@ class Handler(BaseHTTPRequestHandler):
             if not STATE["running"]:
                 threading.Thread(target=run_pipeline, args=(category,), daemon=True).start()
             self.send_json({"ok": True, "running": True, "category": category})
+            return
+        if self.path in ("/api/models/download", "/api/models/reset"):
+            import downloader as dl
+            if self.path == "/api/models/reset":
+                dl.reset()
+                self.send_json({"ok": True})
+                return
+            try:
+                payload = json.loads(self._body().decode("utf-8") or "{}")
+            except ValueError:
+                payload = {}
+            out = dl.start(str(payload.get("id") or ""))
+            self.send_json(out, 200 if out.get("ok") else 409)
             return
         if self.path in ("/api/tts/item", "/api/tts/day", "/api/tts/deepen"):
             import tts as _tts

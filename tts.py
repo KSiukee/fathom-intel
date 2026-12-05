@@ -215,6 +215,45 @@ def speak(cfg: dict, name: str, text: str, force: bool = False,
         return _speak_locked(cfg, name, text, force, kind)
 
 
+def _speak_local(cfg: dict, name: str, text: str, force: bool = False,
+                 kind: str = "tts") -> dict:
+    """本地合成：sherpa-onnx 出 wav，缓存规则跟云端一致（按文本哈希）。"""
+    import localtts
+
+    truncated = len(text) > MAX_CHARS
+    if truncated:
+        text = text[:MAX_CHARS].rstrip() + "……"
+    h = hashlib.sha1((text + (localtts.VOICE_DIR.name or "")).encode("utf-8")).hexdigest()[:12]
+    safe = "".join(ch for ch in name if ch.isalnum() or ch in "-_")[:80] or "audio"
+    wav = AUDIO_DIR / f"{safe}.wav"
+    meta_path = AUDIO_DIR / f"{safe}.json"
+
+    if not force and wav.exists():
+        got = _meta(meta_path)
+        if got.get("hash") == h and wav.stat().st_size > 1024:
+            return {"ok": True, "cached": True, "engine": "local",
+                    "url": f"/api/audio/{wav.name}?v={h}",
+                    "chars": len(text), "truncated": truncated,
+                    "size": wav.stat().st_size, "error": ""}
+    try:
+        localtts.synth(cfg, text, wav)
+    except RuntimeError as exc:
+        _log(f"[tts] 本地合成失败：{exc}")
+        return {"ok": False, "error": str(exc)}
+    AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        meta_path.write_text(json.dumps({"hash": h, "chars": len(text), "engine": "local",
+                                         "kind": kind,
+                                         "at": datetime.now().isoformat(timespec="seconds")},
+                                        ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    return {"ok": True, "cached": False, "engine": "local",
+            "url": f"/api/audio/{wav.name}?v={h}",
+            "chars": len(text), "truncated": truncated,
+            "size": wav.stat().st_size, "error": ""}
+
+
 def _speak_locked(cfg: dict, name: str, text: str, force: bool = False,
                   kind: str = "tts") -> dict:
     """speak 的本体（调用方已持 name 级锁）。"""
@@ -223,6 +262,14 @@ def _speak_locked(cfg: dict, name: str, text: str, force: bool = False,
         return {"ok": False, "error": "没有可播报的文本"}
 
     moss = _moss(cfg)
+
+    # 离线模式：走本地 sherpa-onnx（不花钱、断网也能用）
+    if moss.get("offline"):
+        import localtts
+        ok_local, why_local = localtts.available(cfg)
+        if ok_local:
+            return _speak_local(cfg, name, text, force, kind)
+
     key = api_key(cfg)
     if not key:
         return {"ok": False, "error": "没有配置 MOSS API key（设置 → 语音播报）"}
@@ -287,7 +334,7 @@ def _speak_locked(cfg: dict, name: str, text: str, force: bool = False,
 
 def audio_file(name: str) -> Path | None:
     """给 HTTP 路由用：只认 .mp3 且在 AUDIO_DIR 里，防穿越。"""
-    if not name.lower().endswith(".mp3"):
+    if not name.lower().endswith((".mp3", ".wav")):
         return None
     if "/" in name or "\\" in name or ".." in name:
         return None

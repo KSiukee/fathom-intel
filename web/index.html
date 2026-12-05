@@ -194,7 +194,7 @@ button,input{font:inherit;color:inherit}
 .drawer-head{display:flex;align-items:center;gap:9px;padding:12px 16px;border-bottom:1px solid var(--line)}
 .drawer-head b{font:600 15px var(--font-serif)}
 body:has(.ttsbar.on) .drawer-body{padding-bottom:108px}
-.drawer-body{overflow:auto;padding:18px 20px 44px;font-size:14.5px;line-height:1.85;color:var(--ink)}
+.drawer-body{flex:1 1 auto;min-height:0;overflow:auto;padding:18px 20px 44px;font-size:14.5px;line-height:1.85;color:var(--ink)}
 .drawer-body h4{margin:22px 0 8px;font:700 14.5px var(--font-ui);color:var(--ink);letter-spacing:.02em}
 .drawer-body ul{margin:6px 0 14px;padding-left:22px}
 .drawer-body li{margin:7px 0}
@@ -382,6 +382,12 @@ body:has(.ttsbar.on) .drawer-body{padding-bottom:108px}
                 <button class="btn" id="testChat">测试在线</button>
                 <button class="btn" id="stopModel" style="display:none">停止本地</button>
               </span></div>
+            <div class="frow"><span class="flab">本地推理</span>
+              <span class="fctl" style="flex-wrap:wrap;gap:10px">
+                <span class="fhint" id="dlHint" style="margin:0">检查中…</span>
+              </span></div>
+            <div id="dlBox" style="margin:2px 0 6px"></div>
+            <div class="fhint">只下「推理引擎 + 模型」两件。语音不需要本地模型——它走云端 MOSS。</div>
           </div>
 
           <div class="set-sec" data-sec="fetch">
@@ -409,6 +415,8 @@ body:has(.ttsbar.on) .drawer-body{padding-bottom:108px}
             <div class="frow"><span class="flab">音色</span>
               <span class="fctl"><select id="mossVoice"><option value="">（未选）</option></select>
                 <button class="btn" id="loadVoices">刷新</button></span></div>
+            <label class="fcheck" title="用本地 sherpa-onnx 合成，不联网、不花钱；需要先在「本地推理」里下载引擎和声线">
+              <input type="checkbox" id="mossOffline"> 离线语音（本地合成，不花钱）</label>
             <div class="frow" id="mossCountRow"><span class="flab">每天念几条</span>
               <span class="fctl"><input id="mossCount" type="number" min="1" max="15" value="6">
                 <label class="fcheck" style="padding:0;white-space:nowrap">
@@ -1204,6 +1212,7 @@ $("#openSettings").onclick = async () => {
   $("#keySrc").textContent = srcMap[cfg._key_source] || "未配置";
   $("#keySrc").style.color = cfg._key_source === "jiyi" ? "var(--danger)" : "";
   $("#mossCount").value = moss.day_count || 6;
+  $("#mossOffline").checked = !!moss.offline;
   const arc = cfg.archive || {};
   $("#arcMode").value = arc.mode || "off";
   $("#arcDays").value = arc.days || 90;
@@ -1278,6 +1287,60 @@ $("#saveSrc").onclick = async () => {
   const r = await (await fetch("/api/sources", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sources: srcData }) })).json();
   if (r.ok) { srcData = r.sources || srcData; renderSources(); $("#setMsg").textContent = "信源已保存"; }
 };
+// ── 本地模型下载 ───────────────────────────────────────────
+let dlTimer = null;
+function dlRow(id, meta, st) {
+  const mine = st.id === id;
+  const running = st.state === "running" && mine;
+  const done = st.state === "done" && mine;
+  const failed = st.state === "error" && mine;
+  const pct = mine && st.total ? Math.min(100, Math.round(100 * st.done / st.total)) : 0;
+  const mb = (n) => (n / 1e6).toFixed(1) + "MB";
+  let extra = "";
+  if (running) {
+    extra = `<div style="margin-top:4px">
+      <div style="height:6px;background:var(--paper-dim);border-radius:3px;overflow:hidden">
+        <div style="height:100%;width:${pct}%;background:var(--accent)"></div></div>
+      <div class="fhint" style="margin:4px 0 0">${pct}% · ${mb(st.done)} / ${mb(st.total)} · ${(st.speed / 1e6).toFixed(1)} MB/s · ${esc(st.file || st.msg)}</div>
+    </div>`;
+  } else if (done) {
+    extra = `<div class="fhint" style="margin:4px 0 0;color:var(--ok,#7bc47f)">✓ ${esc(st.msg)}</div>`;
+  } else if (failed) {
+    extra = `<div class="fhint" style="margin:4px 0 0;color:var(--danger,#e06c75)">✗ ${esc(st.msg)}</div>`;
+  }
+  const btn = running ? `<button class="btn" disabled>下载中</button>`
+    : `<button class="btn" data-dl="${id}">${done ? "重新下载" : "下载"}</button>`;
+  return `<div style="padding:8px 0;border-top:1px solid var(--line)">
+    <div style="display:flex;align-items:center;gap:8px">
+      <b style="font-size:13.5px">${esc(meta.label)}</b>
+      <span class="fhint" style="margin:0;flex:1">${esc(meta.note)}</span>${btn}
+    </div>${extra}</div>`;
+}
+async function refreshDownloads() {
+  const st = await (await fetch("/api/models/status")).json();
+  const box = $("#dlBox");
+  if (!box) return;
+  const rows = Object.entries(st.registry || {}).map(([id, meta]) => dlRow(id, meta, st)).join("");
+  let install = "";
+  if (st.installed?.exe) install += `<div class="fhint" style="margin:0">引擎：${esc(st.installed.exe)}</div>`;
+  if (st.installed?.model) install += `<div class="fhint" style="margin:0">模型：${esc(st.installed.model)}</div>`;
+  box.innerHTML = rows + install;
+  const hint = $("#dlHint");
+  if (hint) hint.textContent = st.state === "running" ? "下载中，可以继续用别的功能" : "可选：本地推理不花钱、可离线";
+  if (st.state === "running" && !dlTimer) dlTimer = setInterval(refreshDownloads, 1200);
+  if (st.state !== "running" && dlTimer) { clearInterval(dlTimer); dlTimer = null; }
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-dl]");
+  if (!b) return;
+  b.disabled = true;
+  const r = await (await fetch("/api/models/download", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: b.dataset.dl }) })).json();
+  if (!r.ok) alert(r.error || "启动失败");
+  refreshDownloads();
+});
+
 $("#stopModel").onclick = async () => {
   $("#setMsg").textContent = "正在停止…";
   const r = await (await fetch("/api/model/stop", { method: "POST", headers: { "Content-Type": "application/json" } })).json();
@@ -1365,7 +1428,8 @@ function settingsBody() {
     translate: { batch: batchVals.translate },
     moss: { api_key: $("#mossKey").value.trim(), voice_id: $("#mossVoice").value,
             day_count: Number($("#mossCount").value) || 6,
-            all: $("#mossAll").checked },
+            all: $("#mossAll").checked,
+            offline: $("#mossOffline").checked },
     dedupe: { cross_day: $("#crossDay").checked },
     archive: { mode: $("#arcMode").value, days: Number($("#arcDays").value) || 90 },
   };
