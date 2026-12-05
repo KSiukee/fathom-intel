@@ -193,6 +193,7 @@ button,input{font:inherit;color:inherit}
 .drawer.on{transform:none}
 .drawer-head{display:flex;align-items:center;gap:9px;padding:12px 16px;border-bottom:1px solid var(--line)}
 .drawer-head b{font:600 15px var(--font-serif)}
+body:has(.ttsbar.on) .drawer-body{padding-bottom:108px}
 .drawer-body{overflow:auto;padding:18px 20px 44px;font-size:14.5px;line-height:1.85;color:var(--ink)}
 .drawer-body h4{margin:22px 0 8px;font:700 14.5px var(--font-ui);color:var(--ink);letter-spacing:.02em}
 .drawer-body ul{margin:6px 0 14px;padding-left:22px}
@@ -524,7 +525,7 @@ button,input{font:inherit;color:inherit}
   </div>
 </div>
 <div class="drawer" id="drawer">
-  <div class="drawer-head"><b id="drawerTitle">深挖</b><span class="spacer"></span><button class="btn icon" id="drawerClose">✕</button></div>
+  <div class="drawer-head"><b id="drawerTitle">深挖</b><span class="spacer"></span><button class="btn" id="drawerTts" title="把这份深挖简报念出来">听</button><button class="btn icon" id="drawerClose">✕</button></div>
   <div class="drawer-body" id="drawerBody"></div>
   <div class="ask-bar"><input id="askInput" placeholder="就这篇问点什么…（会自己搜资料 + 开思考，约 1–2 分钟）"><button class="btn" id="askClear" title="清空这篇的问答历史">清空</button><button class="btn primary" id="askBtn">问</button></div>
 </div>
@@ -791,6 +792,11 @@ function renderBrief(d) {
 }
 
 let currentCid = "";
+$("#drawerTts").onclick = () => {
+  if (!currentCid) return;
+  playTts("/api/tts/deepen", { cid: currentCid }, "深挖朗读");
+};
+
 function renderHistory(history) {
   (history || []).forEach((h) => {
     const box = document.createElement("div");

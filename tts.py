@@ -122,6 +122,34 @@ def script_for_item(item: dict) -> str:
     return "".join(parts).strip()
 
 
+def script_for_brief(brief: dict) -> str:
+    """深挖简报：结论 → 关键事实（最多 4 条）→ 为什么重要 → 还不确定。
+
+    只念文字字段，不念来源链接（念 URL 没人听得懂）。
+    """
+    if not isinstance(brief, dict) or brief.get("error"):
+        return ""
+    parts = []
+    title = _clean(brief.get("title") or brief.get("orig_title") or "")
+    if title:
+        parts.append(f"这一条：{title.rstrip('。！？!?')}。")
+    summary = _clean(brief.get("summary") or "")
+    if summary:
+        parts.append(summary[:600])
+    facts = [_clean(x) for x in (brief.get("facts") or []) if _clean(x)]
+    if facts:
+        parts.append(f"关键事实有 {len(facts)} 条。")
+        for i, f in enumerate(facts[:4], 1):
+            parts.append(f"第{i}，{f.rstrip('。')}。")
+    impact = _clean(brief.get("impact") or "")
+    if impact:
+        parts.append(f"为什么重要：{impact[:300]}")
+    unknowns = [_clean(x) for x in (brief.get("unknowns") or []) if _clean(x)]
+    if unknowns:
+        parts.append("还没确定的是：" + "；".join(u.rstrip('。') for u in unknowns[:3]) + "。")
+    return "".join(parts).strip()
+
+
 def script_for_day(items: list[dict], day: str = "", limit: int = 6) -> str:
     """今日播报：开场 → 每条（来源/标题/一句摘要/判读）→ 收尾。
 

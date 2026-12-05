@@ -2323,6 +2323,20 @@ def run(args: argparse.Namespace) -> int:
 
 def selftest() -> int:
     """离线自检：解析、聚类、打分、渲染、翻译 JSON 解析、**版本号与 CHANGELOG 对齐**。"""
+    # 测试文件的出口必须在末尾——这条已经踩了三次：
+    # 追加的用例落在 raise SystemExit 之后 → "ALL PASS" 是假的，新用例从没跑过。
+    _t = ROOT / "tests"
+    if _t.is_dir():
+        for _f in sorted(_t.glob("test_*.py")):
+            _ls = _f.read_text(encoding="utf-8").splitlines()
+            _exits = [i for i, ln in enumerate(_ls)
+                      if ln.strip() == "main()" or ln.strip().startswith("raise SystemExit")]
+            assert len(_exits) <= 1, f"{_f.name} 有多个出口，追加的用例会跑不到"
+            if _exits:
+                assert _exits[0] >= len(_ls) - 3, f"{_f.name} 的出口不在末尾（第 {_exits[0]+1} 行）"
+            if any(ln.strip() == "main()" for ln in _ls):
+                assert any(ln.startswith("def main(") for ln in _ls), f"{_f.name} 调了 main() 却没定义"
+
     # 发版忘写 CHANGELOG 已经犯过三次，交给自检挡
     try:
         ver = (ROOT / "version.py").read_text(encoding="utf-8")

@@ -1305,7 +1305,7 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=run_pipeline, args=(category,), daemon=True).start()
             self.send_json({"ok": True, "running": True, "category": category})
             return
-        if self.path in ("/api/tts/item", "/api/tts/day"):
+        if self.path in ("/api/tts/item", "/api/tts/day", "/api/tts/deepen"):
             import tts as _tts
             body = self._body()
             try:
@@ -1314,7 +1314,23 @@ class Handler(BaseHTTPRequestHandler):
                 payload = {}
             force = bool(payload.get("force"))
             cfg = load_config()
-            if self.path == "/api/tts/item":
+            if self.path == "/api/tts/deepen":
+                cid = str(payload.get("cid", ""))
+                if not cid:
+                    self.send_json({"ok": False, "error": "缺 cid"}, 400)
+                    return
+                import deepen as dv
+                brief = dv.cached(cid)
+                if not brief:
+                    self.send_json({"ok": False, "error": "这条还没深挖过，先生成简报再听"}, 404)
+                    return
+                script = _tts.script_for_brief(brief)
+                if not script:
+                    self.send_json({"ok": False, "error": "简报里没有可念的文字"}, 400)
+                    return
+                out = _tts.speak(cfg, "deepen-" + cid, script, force=force, kind="tts.deepen")
+                out["title"] = "深挖 · " + (brief.get("title") or "")[:24]
+            elif self.path == "/api/tts/item":
                 cid = str(payload.get("cid", ""))
                 if not cid:
                     self.send_json({"ok": False, "error": "缺 cid"}, 400)

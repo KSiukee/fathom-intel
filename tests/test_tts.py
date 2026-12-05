@@ -155,4 +155,18 @@ finally:
 
 print()
 print(f"FAILED {len(FAIL)}: {FAIL}" if FAIL else "ALL PASS")
+
+# ── 深挖简报的播报稿
+_b = {"title": "测试条目", "summary": "这是一段结论。", "facts": ["事实一", "事实二", "事实三"],
+      "impact": "很重要。", "unknowns": ["还缺数据"], "sources": [{"url": "https://x"}]}
+_sc = tts.script_for_brief(_b)
+ck("稿子里有标题", "测试条目" in _sc)
+ck("稿子里有结论", "这是一段结论" in _sc)
+ck("关键事实按序念", "第1，事实一" in _sc and "第3，事实三" in _sc)
+ck("有为什么重要", "为什么重要" in _sc)
+ck("有还不确定", "还缺数据" in _sc)
+ck("不念 URL", "https://" not in _sc)
+ck("空简报返回空", tts.script_for_brief({}) == "")
+ck("错误简报返回空", tts.script_for_brief({"error": "x"}) == "")
+
 raise SystemExit(1 if FAIL else 0)
