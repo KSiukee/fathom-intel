@@ -71,7 +71,9 @@ def search_context(item: dict, cfg: dict, query: str | None = None) -> list[dict
         out.append({"title": (row.get("title") or "").strip(),
                     "url": url,
                     "content": (row.get("content") or "")[:1800],
-                    "date": row.get("date") or ""})
+                    "date": row.get("date") or "",
+                    "site": (row.get("site_name") or "").strip(),
+                    "icon": (row.get("site_icon") or "").strip()})
     return out
 
 
@@ -114,6 +116,7 @@ def build_brief(item: dict, sources: list[dict], cfg: dict) -> dict:
     parsed["generated_at"] = datetime.now().isoformat(timespec="seconds")
     parsed["title"] = item.get("title_zh") or item.get("title")
     parsed["orig_title"] = item.get("title")
+    parsed["image"] = (item.get("image") or "").strip()   # 条目自带的封面（RSS enclosure）
     return parsed
 
 
@@ -135,6 +138,17 @@ def deepen(cid: str) -> dict:
     return brief
 
 
+def _with_item_bits(brief: dict, cid: str) -> dict:
+    """旧缓存补齐封面：图在条目里，不在简报里。"""
+    if not isinstance(brief, dict) or brief.get("error"):
+        return brief
+    if not brief.get("image"):
+        item = load_item(cid)
+        if item:
+            brief["image"] = (item.get("image") or "").strip()
+    return brief
+
+
 def cached(cid: str) -> dict | None:
     import intel
     cid = intel.safe_cid(cid)
@@ -144,7 +158,7 @@ def cached(cid: str) -> dict | None:
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return _with_item_bits(json.loads(path.read_text(encoding="utf-8")), cid)
     except (OSError, ValueError):
         return None
 
