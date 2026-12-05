@@ -1,5 +1,41 @@
 # 更新日志
 
+## 0.29.1 — 2026-12-05
+
+清理「读原文」的噪声：arXiv 那种页面原来会把署名、按钮、侧栏工具全抓进来。
+
+### 改前 → 改后（arXiv abs 页）
+
+```
+改前：Computer Science > Computation and Language
+      arXiv:2612.06321v1 (cs) [Submitted on 3 Dec 2026]
+      Title:Learning to Learn ...
+      Authors:Tong Chen, ... View a PDF of the paper ... View PDFHTML (experimental)
+      Abstract:...
+      https://doi.org/... Focus to learn more arXiv-issued DOI via DataCite
+      cs.CL new | recent | 2026-12 Change to browse by: cs
+      Toggle (What is the Explorer?) Connected Papers ...
+
+改后：Abstract:Uses of the linear representation hypothesis (LRH) combine ...
+      （就这一条，1057 字）
+```
+
+### 规则（都是通用启发式，不是给 arXiv 打补丁）
+
+| 类别 | 处理 |
+|---|---|
+| 分类面包屑 `A > B` | 丢 |
+| 元信息行（`(or arXiv:` / `Submitted on` / `Subjects:` / `DOI:` / `From:`） | 丢 |
+| 按钮文字嵌在正文里（`View PDF`、`HTML (experimental)`、`Report issue...`） | 就地抹掉 |
+| 侧栏工具（`Toggle`、`(What is ...)`、`Connected Papers`、`new \| recent`） | 丢整块 |
+| 站点尾注（`arXivLabs`、`Privacy Policy`） | 出现即截断，后面全不要 |
+| 把 HTML 当文本嵌进来的（量子位） | 标签放宽到 300 字符清掉 |
+
+### 没有回归
+
+TechCrunch 6821 字 / 31 段、PetaPixel 7625 字、CineD 8494 字、量子位 1980 字——与改前一致。
+
+
 ## 0.29.0 — 2026-12-05
 
 读原文的两个手感问题：**点外面收不起来**、**看不出在读哪条**。

@@ -25,6 +25,36 @@ BLOCK_TAGS = {"p", "h1", "h2", "h3", "h4", "li", "blockquote", "pre", "td"}
 JUNK = re.compile(r"^(分享|转载|版权|©|关注我们|点击|订阅|广告|上一篇|下一篇|相关阅读|"
                   r"Read more|Share|Subscribe|Sign up|Cookie|Accept)", re.I)
 
+# 嵌在正文里的按钮/工具文字（arXiv 那种页面特别多），命中就抹掉
+NOISE = re.compile(
+    r"(View\s+a\s+PDF\s+of\s+the\s+paper.*?(?=View\s+PDF|HTML\s*\(|$)"
+    r"|View\s+PDF\s*HTML\s*\(experimental\)"
+    r"|View\s+PDF|HTML\s*\(experimental\)"
+    r"|Report\s+issue\s+for\s+preceding\s+element"
+    r"|Cite\s+as\s*:?|Submission\s+history|Bibliographic\s+Explorer"
+    r"|Code,\s*Data\s+and\s+Media\s+Associated\s+with\s+this\s+Article"
+    r"|Bookmark\s*$)", re.I)
+
+# 元信息行：`(or arXiv:2612.06321v1 [cs.CL] for this version)` 这类
+META = re.compile(r"^(\(or\s+arXiv|Submitted\s+on|Subjects\s*:|Comments\s*:|"
+                  r"Journal\s+reference\s*:|Cite\s+as\s*:|DOI\s*:|License\s*:|"
+                  r"https?://(dx\.)?doi\.org/|From:\s+\w)", re.I)
+META_MORE = re.compile(r"(arXiv-issued DOI|Focus to learn more|DataCite|"
+                       r"\[view email\]|Full-text links|Toggle|\(What is )", re.I)
+
+# 导航类块（arXiv 侧栏那些）：分类跳转、开关、配套工具
+NAVISH = re.compile(r"^(\w{2,4}\.\w{2}\s+new\s*\||new\s*\|\s*recent|recent\s*\||Toggle|"
+                    r"Change\s+to\s+browse\s+by|Connected\s+Papers|Look\s+up|Back\s+to\s+top|"
+                    r"Skip\s+to|Help\s*\|)", re.I)
+
+# 分类面包屑：`Computer Science > Computation and Language`
+CRUMB = re.compile(r"^[A-Z][\w .&/-]{2,40}\s*>\s*[\w ,.&/-]{2,60}$")
+
+
+def _clean(text: str) -> str:
+    text = NOISE.sub(" ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
 
 class _Extractor(HTMLParser):
     def __init__(self) -> None:
@@ -77,9 +107,11 @@ class _Extractor(HTMLParser):
     def _flush(self) -> None:
         text = re.sub(r"\s+", " ", "".join(self._buf)).strip()
         self._buf.clear()
-        text = re.sub(r"<[^>]{1,80}>", " ", text)      # 有些站把 HTML 当文本嵌进来
-        text = re.sub(r"\s+", " ", text).strip()
-        if len(text) < 40 or JUNK.search(text):
+        text = re.sub(r"<[^>]{1,300}>", " ", text)     # 有些站把 HTML 当文本嵌进来（还可能很长）
+        text = _clean(text)
+        if (len(text) < 40 or JUNK.search(text) or CRUMB.match(text)
+                or META.match(text) or META_MORE.search(text)
+                or NAVISH.match(text) or text.count("|") >= 2):
             return
         if self._main_depth or not self._seen_main:
             self.blocks.append(text)
@@ -147,6 +179,16 @@ def extract(url: str, timeout: float = 15.0) -> dict:
     except Exception:  # noqa: BLE001  坏 HTML 不许炸
         pass
     paras = parser.blocks
+
+    # 站点尾注（arXivLabs / 隐私声明之类）出现就截断
+    for _j, _p in enumerate(paras):
+        if re.search(r"arXivLabs|arXiv is a free|Privacy Policy|Terms of Use", _p, re.I):
+            paras = paras[:_j]
+            break
+    for _i, _p in enumerate(paras):
+        if re.match(r"^(Abstract|摘要)[:：\s]", _p, re.I) or _p.lower().startswith("abstract"):
+            paras = paras[_i:]
+            break
     if not paras:
         return {"ok": False, "error": "没抽出正文（可能是纯 JS 渲染的页面）", "url": url}
     # 太短说明只抓到导航/版权

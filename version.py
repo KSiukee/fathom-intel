@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
 """Fathom · 版本号（唯一数据源）。"""
 
-VERSION = "0.29.0"
+VERSION = "0.29.1"
 __version__ = VERSION
