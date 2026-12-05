@@ -286,13 +286,23 @@ body:has(.ttsbar.on) .drawer-body{padding-bottom:108px}
 /* 键盘选中 */
 .card.sel{outline:2px solid var(--accent);outline-offset:2px}
 /* 紧凑模式：同屏多看一倍 */
-body.compact .card{padding:8px 12px;margin-bottom:6px}
-body.compact .card .thumb,body.compact .card .orig,body.compact .card .sum{display:none}
-body.compact .card h3{font-size:14.5px;margin:0 0 2px;line-height:1.35}
-body.compact .card .chips{margin:0;gap:5px}
+/* 紧凑模式：两行——① 标题 + 标签 ② 摘要一行 + 操作按钮 */
+body.compact .card{display:grid;grid-template-columns:minmax(0,1fr) auto;
+  grid-template-areas:"h chips" "sum acts";column-gap:12px;row-gap:3px;
+  align-items:center;padding:7px 12px;margin-bottom:6px}
+body.compact .card .thumb,body.compact .card .orig{display:none}
+body.compact .card h3{grid-area:h;font-size:14.5px;margin:0;line-height:1.4;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.compact .card .chips{grid-area:chips;margin:0;display:flex;gap:4px;flex-wrap:nowrap}
+/* 标签只留「源 / N源 / 时间」，其余挤不下 */
 body.compact .card .chips .chip.judge,
 body.compact .card .chips .chip:not(.src):not(.date):not(.multi){display:none}
-body.compact .card .links{border-top:0;margin-top:2px;padding-top:0}
+body.compact .card .sum{grid-area:sum;margin:0;font-size:12.5px;color:var(--ink-soft);
+  line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.compact .card .links{grid-area:acts;margin:0;padding:0;border-top:0;
+  display:flex;gap:5px;align-items:center}
+body.compact .card .links > a{display:none}   /* 源名已经是标签了，别重复 */
+body.compact .card .links .deepen{margin-left:0}
 /* 今天最值得读 */
 .pick{padding:6px 2px;border-bottom:1px dashed var(--line);cursor:pointer;display:flex;gap:6px}
 .pick:hover b{color:var(--accent)}
