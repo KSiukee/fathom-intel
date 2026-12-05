@@ -86,7 +86,10 @@
   "fetch": {
     "on_open": true,
     "cooldown_fails": 2,
-    "cooldown_minutes": 360
+    "cooldown_minutes": 360,
+    "source_timeout": 12,
+    "stage_budget": 45,
+    "workers": 6
   },
   "archive": {
     "mode": "off",

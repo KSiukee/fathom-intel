@@ -303,8 +303,14 @@ def _open(req, timeout: float):
     return opener.open(req, timeout=timeout)
 
 
-def http_get(url: str, timeout: float = 25.0,
+# 单个源的抓取超时：feed 都只有几十 KB，12 秒足够；25 秒会让一个卡住的站拖住整段
+FETCH_TIMEOUT = {"s": 12.0}
+
+
+def http_get(url: str, timeout: float | None = None,
              max_bytes: int = MAX_HTTP_BYTES) -> bytes:
+    if timeout is None:
+        timeout = FETCH_TIMEOUT["s"]
     """抓一个 URL。**有体积上限**——没有的话，一个无限流的 feed 能把进程读爆，
     而"加源前让人确认"根本挡不住这种（人也看不出来）。"""
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
@@ -2091,6 +2097,7 @@ def run(args: argparse.Namespace) -> int:
         sources = [x for x in sources if x.get("kind") not in ("search", "github")]
 
     from concurrent.futures import ThreadPoolExecutor, as_completed
+    from concurrent.futures import TimeoutError as FuturesTimeout
 
     def fetch_one(src: dict) -> tuple[str, list[dict] | None, str]:
         fetcher = FETCHERS.get(src.get("kind", "rss"))
@@ -2118,16 +2125,39 @@ def run(args: argparse.Namespace) -> int:
         else:
             active.append(src)
     sources = active
+    fcfg = cfg.get("fetch") or {}
+    FETCH_TIMEOUT["s"] = float(fcfg.get("source_timeout") or 12)
+    stage_budget = float(fcfg.get("stage_budget") or 45)
     _stage("fetch", 0, len(sources))
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        futures = [pool.submit(fetch_one, src) for src in sources]
+    timed_out: list[str] = []
+    pool = ThreadPoolExecutor(max_workers=int(fcfg.get("workers") or 6))
+    try:
+        futures = {pool.submit(fetch_one, src): src.get("name", "?") for src in sources}
         results = []
-        for i, fut in enumerate(as_completed(futures), 1):
-            results.append(fut.result())
-            _stage("fetch", i, len(sources))
+        done = 0
+        try:
+            for fut in as_completed(futures, timeout=stage_budget):
+                results.append(fut.result())
+                done += 1
+                _stage("fetch", done, len(sources))
+        except (FuturesTimeout, TimeoutError):
+            # 整段到点：剩下的不再等（慢速吐字节的站能把单次抓取拖到超时之外）
+            failed = {f for f in futures if not f.done()}
+            for f in failed:
+                timed_out.append(futures[f])
+                f.cancel()
+            done += len(failed)
+            _stage("fetch", done, len(sources))
+            log(f"[fetch] 整段超过 {stage_budget:.0f}s，跳过 {len(failed)} 个源")
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     prof_of = {str(x.get("name")): str(x.get("profile") or DEFAULT_PROFILE)
                for x in sources}
     url_of_name = {str(x.get("name")): (x.get("url") or "") for x in sources}
+    for name in timed_out:
+        health.append((name, f"超时跳过（整段已等 {stage_budget:.0f}s）"))
+        note_result(cstate, host_of(url_of_name.get(name, "")), ok=False,
+                    fails=cd_fails, minutes=cd_minutes)
     for name, got, err in results:
         _host = host_of(url_of_name.get(name, ""))
         note_result(cstate, _host, ok=got is not None, fails=cd_fails, minutes=cd_minutes)

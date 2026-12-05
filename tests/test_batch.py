@@ -550,4 +550,27 @@ ck("脏值不崩", _gui.clamp_idle("abc") == _gui.IDLE_MIN)
 ck("None 不崩", _gui.clamp_idle(None) == _gui.IDLE_MIN)
 ck("下限真的容得下 3 次心跳（10s 一次）", _gui.IDLE_MIN >= 30)
 
+# ── 抓取超时：默认值可配，显式传参优先
+_orig_open = intel._open
+_seen = {}
+def _fake_open(req, timeout):
+    _seen["t"] = timeout
+    raise OSError("stop here")
+intel._open = _fake_open
+try:
+    intel.FETCH_TIMEOUT["s"] = 7
+    try:
+        intel.http_get("https://x.example/feed", max_bytes=1024)
+    except Exception:
+        pass
+    ck("不传 timeout 时用 FETCH_TIMEOUT", _seen.get("t") == 7, _seen.get("t"))
+    try:
+        intel.http_get("https://x.example/feed", timeout=3, max_bytes=1024)
+    except Exception:
+        pass
+    ck("显式 timeout 优先", _seen.get("t") == 3, _seen.get("t"))
+finally:
+    intel._open = _orig_open
+    intel.FETCH_TIMEOUT["s"] = 12
+
 main()
