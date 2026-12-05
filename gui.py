@@ -844,6 +844,89 @@ def status() -> dict:
             "llm": STATE.get("llm", ""), "last_run": last}
 
 
+def _local_url(url: str) -> bool:
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def about_info() -> dict:
+    """关于页：版本 + 每条能力现在走本地还是在线 + 路径 + 机器。"""
+    import platform as _pf
+    import version as _v
+
+    cfg = load_config()
+    tr = cfg.get("translate") or {}
+    base = str(tr.get("base_url") or "")
+    tr_local = _local_url(base)
+    tr_host = (urllib.parse.urlsplit(base).hostname or base or "未配置") if base else "未配置"
+
+    lm = cfg.get("local_model") or {}
+    port = int(lm.get("port") or 8099)
+    alive = False
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=0.8) as r:
+            alive = r.status == 200
+    except (urllib.error.URLError, OSError, ValueError):
+        alive = False
+
+    ol = cfg.get("online_llm") or {}
+    deepen_online = bool(ol.get("enabled")) and "deepen" in (ol.get("use_for") or [])
+
+    moss = cfg.get("moss") or {}
+    tts_mode, tts_detail = "cloud", ""
+    voice = str(moss.get("voice_id") or "")
+    try:
+        import localtts
+        ok, why = localtts.available(cfg)
+    except Exception:  # noqa: BLE001
+        ok, why = False, "本地语音模块不可用"
+    if moss.get("offline") and ok:
+        tts_mode = "local"
+        tts_detail = f"本地 sherpa-onnx · {localtts.VOICE_DIR.name}"
+    elif moss.get("offline"):
+        tts_detail = f"云端 MOSS（离线已开但不可用：{why}）"
+    else:
+        tts_detail = f"云端 MOSS · 音色 {voice[:8]}…" if voice else "云端 MOSS（未选音色）"
+
+    try:
+        srcs = json.loads((ROOT / "sources.json").read_text(encoding="utf-8"))
+        src_list = srcs if isinstance(srcs, list) else (srcs.get("sources") or [])
+        src_on = sum(1 for x in src_list if x.get("on", True))
+    except (OSError, ValueError):
+        src_on = 0
+
+    try:
+        import sysinfo
+        hw = sysinfo.probe()
+    except Exception:  # noqa: BLE001
+        hw = {}
+
+    return {
+        "version": getattr(_v, "VERSION", "?"),
+        "python": _pf.python_version(),
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "root": str(ROOT),
+        "data": str(DATA),
+        "config": str(ROOT / "config.json"),
+        "system": hw,
+        "routes": [
+            {"k": "推理 · 翻译", "local": tr_local,
+             "v": (f"本地 127.0.0.1:{port}" + ("（在跑）" if alive else "（未起）")) if tr_local
+                  else f"云端 {tr_host}"},
+            {"k": "推理 · 判别", "local": tr_local,
+             "v": (f"本地 127.0.0.1:{port}") if tr_local else f"云端 {tr_host}"},
+            {"k": "深挖简报", "local": not deepen_online,
+             "v": ("在线 LLM" if deepen_online else "本地 LLM") + " · 检索走在线搜索"},
+            {"k": "朗读 TTS", "local": tts_mode == "local", "v": tts_detail},
+            {"k": "抓取信源", "local": False, "v": f"在线 · 启用 {src_on} 个信源"},
+            {"k": "搜索补料", "local": False, "v": "在线 DeepSeek 搜索"},
+        ],
+    }
+
+
 def ensure_llm() -> str:
     """确保本地翻译服务在跑；没跑就按 config.local_model 拉起来。返回一句状态。"""
     import urllib.request
@@ -999,6 +1082,9 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/digest":
             day = urllib.parse.parse_qs(parsed.query).get("date", [""])[0]
             self.send_json(digest(day or None))
+            return
+        if parsed.path == "/api/about":
+            self.send_json(about_info())
             return
         if parsed.path == "/api/models/status":
             import downloader as dl

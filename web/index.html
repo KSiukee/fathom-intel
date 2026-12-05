@@ -353,6 +353,7 @@ body:has(.ttsbar.on) .drawer-body{padding-bottom:108px}
           <button class="set-nav-i" data-sec="archive">归档</button>
           <button class="set-nav-i" data-sec="look">外观</button>
           <button class="set-nav-i" data-sec="src">信源</button>
+          <button class="set-nav-i" data-sec="about">关于</button>
         </div>
         <div class="set-pane" id="setPane">
 
@@ -480,6 +481,11 @@ body:has(.ttsbar.on) .drawer-body{padding-bottom:108px}
               <button class="btn" id="saveSrc">保存信源</button>
             </div>
             <div class="fhint" style="margin-top:6px">信源单独保存，跟下面那颗「保存」互不影响。</div>
+          </div>
+
+          <div class="set-sec" data-sec="about">
+            <div class="fgrp">关于</div>
+            <div id="aboutBox" class="fhint" style="margin:0">读取中…</div>
           </div>
 
         </div>
@@ -1207,6 +1213,7 @@ document.querySelectorAll("#batchSeg .btn").forEach((b) => {
 $("#openSettings").onclick = async () => {
   setModal.classList.add("on");
   refreshDownloads();          // 本地推理那几行（引擎/声线/模型）
+  loadAbout();                 // 关于页：版本 / 各能力走本地还是在线
   $("#setMsg").textContent = "读取配置…";
   const cfg = await (await fetch("/api/settings")).json();
   const ds = cfg.deepseek || {}, lm = cfg.local_model || {}, j = cfg.judge || {};
@@ -1311,6 +1318,49 @@ $("#saveSrc").onclick = async () => {
   const r = await (await fetch("/api/sources", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sources: srcData }) })).json();
   if (r.ok) { srcData = r.sources || srcData; renderSources(); $("#setMsg").textContent = "信源已保存"; }
 };
+// ── 关于：版本 + 每条能力实际走哪条路 ────────────────────────
+async function loadAbout() {
+  const box = $("#aboutBox");
+  if (!box) return;
+  let d;
+  try {
+    d = await (await fetch("/api/about")).json();
+  } catch (e) {
+    box.textContent = "读取失败：" + e;
+    return;
+  }
+  const badge = (local) => local
+    ? '<span style="color:#7bc47f">本地</span>'
+    : '<span style="color:#8ab4f8">在线</span>';
+  const rows = (d.routes || []).map((r) => `
+    <div style="display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)">
+      <span style="flex:0 0 96px;color:var(--ink-soft)">${esc(r.k)}</span>
+      <span style="flex:0 0 34px">${badge(r.local)}</span>
+      <span style="flex:1;word-break:break-all">${esc(r.v)}</span>
+    </div>`).join("");
+  const hw = d.system || {};
+  box.innerHTML = `
+    <div style="display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)">
+      <span style="flex:0 0 96px;color:var(--ink-soft)">版本</span>
+      <span style="flex:1"><b>${esc(d.version || "?")}</b>
+        · Python ${esc(d.python || "?")} · ${d.frozen ? "绿色版 exe" : "源码运行"}</span>
+    </div>
+    ${rows}
+    <div style="display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)">
+      <span style="flex:0 0 96px;color:var(--ink-soft)">这台机器</span>
+      <span style="flex:1">${esc(hw.gpu_name || "?")}（${hw.best_vram}GB 显存）
+        · ${hw.ram_gb}GB 内存 · ${hw.cpu} 核 → ${esc(hw.tier_label || "")}</span>
+    </div>
+    <div style="padding:6px 0;border-bottom:1px solid var(--line)">
+      <span style="color:var(--ink-soft)">数据目录</span>
+      <div style="word-break:break-all">${esc(d.data || "")}</div>
+    </div>
+    <div style="padding:6px 0">
+      <span style="color:var(--ink-soft)">配置文件</span>
+      <div style="word-break:break-all">${esc(d.config || "")}</div>
+    </div>`;
+}
+
 // ── 本地模型下载 ───────────────────────────────────────────
 let dlTimer = null;
 function dlRow(id, meta, st) {
@@ -1877,7 +1927,11 @@ load().then(() => {
   lastStamp = (state.data.last_run || {}).finished_at || "";
   const q = new URLSearchParams(location.search);
   if (q.get("deepen")) openDeepen(q.get("deepen"), "");
-  if (q.get("settings")) $("#openSettings").click();
+  if (q.get("settings")) {
+  $("#openSettings").click();
+  const _sec = q.get("settings");
+  if (_sec && _sec !== "1") setSettingsSection(_sec);   // ?settings=about 直达某一页
+}
   if (q.get("topics")) openTopics();
   if (q.get("assistant")) openAssistant();
   // 今天还没有数据就自动补一次（每天最多一次；不想自动抓就在 config 里关 fetch.on_open）

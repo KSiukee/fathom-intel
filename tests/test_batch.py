@@ -623,4 +623,33 @@ try:
 finally:
     _si.gpus, _si.ram_gb = _real_gpus, _real_ram
 
+# ── 关于页：版本 + 每条能力走本地还是在线（要看配置说话，不能拍脑袋）
+import gui as _gui
+_orig_cfg = _gui.load_config
+def _about(cfg):
+    _gui.load_config = lambda: cfg
+    try:
+        return _gui.about_info()
+    finally:
+        _gui.load_config = _orig_cfg
+
+_a = _about({"translate": {"base_url": "https://api.deepseek.com/v1"},
+             "online_llm": {"enabled": True, "use_for": ["deepen"]},
+             "moss": {"offline": False, "voice_id": "abc12345"}})
+ck("版本号非空", bool(_a["version"]) and _a["version"][0].isdigit(), _a["version"])
+ck("六条能力都报", len(_a["routes"]) == 6, [r["k"] for r in _a["routes"]])
+_rt = {r["k"]: r for r in _a["routes"]}
+ck("云端 base_url → 翻译判在线", _rt["推理 · 翻译"]["local"] is False)
+ck("offline 关闭 → TTS 判云端", _rt["朗读 TTS"]["local"] is False and "云端" in _rt["朗读 TTS"]["v"])
+ck("在线 LLM 开着 → 深挖判在线", _rt["深挖简报"]["local"] is False)
+
+_b = _about({"translate": {"base_url": "http://127.0.0.1:8099/v1"},
+             "online_llm": {"enabled": False, "use_for": ["deepen"]},
+             "moss": {"offline": False}})
+_rb = {r["k"]: r for r in _b["routes"]}
+ck("本地 base_url → 翻译判本地", _rb["推理 · 翻译"]["local"] is True and "127.0.0.1" in _rb["推理 · 翻译"]["v"])
+ck("localhost 也算本地", _about({"translate": {"base_url": "http://localhost:8099/v1"}})["routes"][0]["local"] is True)
+ck("在线 LLM 关着 → 深挖判本地", _rb["深挖简报"]["local"] is True)
+ck("抓取/搜索永远在线", _rb["抓取信源"]["local"] is False and _rb["搜索补料"]["local"] is False)
+
 main()
