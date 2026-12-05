@@ -602,4 +602,25 @@ try:
 finally:
     _si.gpus, _si.ram_gb = _real_gpus, _real_ram
 
+# ── CUDA 版 llama：必须是 NVIDIA 显卡才有意义（CPU 版没有 CUDA 后端，-ngl 无效）
+def _fake_gpu(name, vram, ram=32):
+    _si.gpus = lambda: ([{"name": name, "vram_gb": vram}] if name else [])
+    _si.ram_gb = lambda: ram
+try:
+    _fake_gpu("NVIDIA GeForce RTX 3060", 12)
+    ck("NVIDIA 显卡 → CUDA 版 ok", _si.fit("llama-cpp-cuda", {})[0] == "ok", _si.fit("llama-cpp-cuda", {}))
+    _fake_gpu("Intel(R) UHD Graphics 770", 0.5)
+    _r = _si.fit("llama-cpp-cuda", {})
+    ck("核显 → CUDA 版 bad", _r[0] == "bad" and "NVIDIA" in _r[1], _r)
+    _fake_gpu("AMD Radeon RX 7800 XT", 16)
+    _r = _si.fit("llama-cpp-cuda", {})
+    ck("AMD 显卡 → CUDA 版 bad（那是 CUDA）", _r[0] == "bad", _r)
+    _fake_gpu("", 0)
+    _r = _si.fit("llama-cpp-cuda", {})
+    ck("没独显 → CUDA 版 bad 且建议用 CPU 版", _r[0] == "bad" and "CPU" in _r[1], _r)
+    _fake_gpu("Intel UHD Graphics", 0.5)
+    ck("核显也能下 CPU 版（引擎类不看显存）", _si.fit("llama-cpp", {})[0] == "ok")
+finally:
+    _si.gpus, _si.ram_gb = _real_gpus, _real_ram
+
 main()

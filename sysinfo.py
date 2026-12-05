@@ -111,12 +111,20 @@ def fit(entry: str, cfg: dict) -> tuple[str, str]:
         "qwen3-8b-q4": (8.0, 16.0, "8B Q4 需要 8GB 以上显存"),
         "qwen3-4b-q4": (4.0, 8.0, "4B Q4 需要 4GB 显存或 8GB 内存"),
         "llama-cpp": (0.0, 4.0, ""),
+        "llama-cpp-cuda": (0.1, 4.0, "CUDA 版需要 NVIDIA 显卡"),
         "tts-engine": (0.0, 4.0, ""),
         "tts-voice-zh": (0.0, 4.0, ""),
     }.get(entry)
     if not need:
         return "ok", ""
     need_v, need_m, why = need
+    if entry == "llama-cpp-cuda":
+        name = (p.get("gpu_name") or "").lower()
+        if not p.get("gpus"):
+            return "bad", "这台没有独立显卡，CUDA 版装了也用不上（用 CPU 版）"
+        if not any(k in name for k in ("nvidia", "geforce", "rtx", "gtx", "quadro", "tesla")):
+            return "bad", f"检测到的显卡是 {p.get('gpu_name')}，不是 NVIDIA，CUDA 版用不了"
+        return "ok", ""
     if need_v == 0:
         return "ok", ""
     if vram >= need_v and mem >= need_m:

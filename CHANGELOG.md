@@ -1,5 +1,38 @@
 # 更新日志
 
+## 0.24.0 — 2026-12-05
+
+两件事：CUDA 版 llama（`-ngl` 才真的有用）、API Key 的快速链接。
+
+### 1. CPU 版 llama **用不了显存**
+
+`llama-*-bin-win-cpu-x64.zip` **没有编 CUDA 后端**，`-ngl 99` 会被忽略，全跑 CPU。
+我上一版只放了 CPU 版 —— 那台 17GB 显存的机器下了 8B 也只能用内存跑。
+
+现在两个都提供，并各解到自己的目录（`models/llama/{cpu,cuda}`）：
+
+| 项 | 大小 | 说明 |
+|---|---|---|
+| llama.cpp（CPU 版） | 25.6MB | 只能用内存，慢 |
+| **llama.cpp（CUDA 版）** | **375.6MB** | 能进显存；**CUDA 12.4 运行库已内含**，不用装 CUDA Toolkit |
+
+适配判断：CUDA 版要求检测到 **NVIDIA** 显卡；AMD/Intel 核显会标「跑不动」并提示用 CPU 版。
+
+### 2. API Key 旁边的快速链接
+
+| 平台 | 链接 |
+|---|---|
+| DeepSeek | 取 Key `platform.deepseek.com/api_keys` · 注册 `/sign_up` · 用量 `/usage` |
+| MOSS | 取 Key `platform.moss.cn/app/api-keys` · 注册 `platform.moss.cn/` · 用量 `/app/usage` |
+
+新标签页打开（`rel="noopener"`）。链接是从两个平台首页的真实 href 里读出来的，不是猜的。
+
+### 验证
+
+5 条新用例：NVIDIA → ok；Intel 核显 → bad（提示 NVIDIA）；AMD 独显 → bad（CUDA 不是它的路）；
+没独显 → bad 并建议 CPU 版；核显下 CPU 版仍然 ok。
+
+
 ## 0.23.0 — 2026-12-05
 
 下载本地模型前**先看这台机器跑不跑得动**——核显电脑下 5GB 等于白下。

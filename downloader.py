@@ -36,8 +36,13 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Fathom-downloader/1.0"
 REGISTRY = {
     "llama-cpp": {
         "label": "llama.cpp（CPU 版，约 26MB）",
-        "note": "解开后可直接当本地推理引擎，自动写进配置",
+        "note": "没有 CUDA 后端，-ngl 无效，只能用内存跑（慢）",
         "approx": 27_000_000,
+    },
+    "llama-cpp-cuda": {
+        "label": "llama.cpp（CUDA 版，约 376MB）",
+        "note": "能把模型放进显存跑（要 NVIDIA 显卡，CUDA 12.4 运行库已内含）",
+        "approx": 375_600_000,
     },
     "tts-engine": {
         "label": "离线 TTS 引擎 sherpa-onnx（约 23MB）",
@@ -133,15 +138,21 @@ def _get_json(url: str, timeout: float = 30) -> dict:
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
-def resolve_llama() -> tuple[str, int]:
-    """取**最新**带 win-cpu-x64 包的 llama.cpp 构建（不写死版本号，免得腐烂）。"""
+def resolve_llama(variant: str = "cpu") -> tuple[str, int]:
+    """取**最新**的 llama.cpp Windows 包（不写死版本号，免得腐烂）。
+
+    variant: "cpu" 或 "cuda-12.4"。CPU 版没有 CUDA 后端，-ngl 会被忽略；
+    要进显存必须下 CUDA 版（运行库已内含，不用另外装 CUDA Toolkit）。
+    """
+    pat = (r"llama-.*-bin-win-cpu-x64\.zip" if variant == "cpu"
+           else r"llama-.*-bin-win-cuda-12\.4-x64\.zip")
     rows = _get_json("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=8")
     for rel in rows if isinstance(rows, list) else []:
         for a in rel.get("assets") or []:
             n = a.get("name") or ""
-            if re.fullmatch(r"llama-.*-bin-win-cpu-x64\.zip", n):
+            if re.fullmatch(pat, n):
                 return a["browser_download_url"], int(a.get("size") or 0)
-    raise RuntimeError("没找到 llama.cpp 的 Windows CPU 包（可能改了命名）")
+    raise RuntimeError(f"没找到 llama.cpp 的 Windows {variant} 包（可能改了命名）")
 
 
 def resolve_mscope(repo: str, root: str = "") -> list[tuple[str, str, int]]:
@@ -164,8 +175,11 @@ def resolve_mscope(repo: str, root: str = "") -> list[tuple[str, str, int]]:
 def resolve(entry: str) -> list[tuple[str, str, int]]:
     """把条目解析成具体的下载列表：[(url, 落到 models/ 下的相对路径, 大小)]。"""
     if entry == "llama-cpp":
-        url, size = resolve_llama()
-        return [(url, "llama/llama-cpp.zip", size)]
+        url, size = resolve_llama("cpu")
+        return [(url, "llama/cpu.zip", size)]
+    if entry == "llama-cpp-cuda":
+        url, size = resolve_llama("cuda-12.4")
+        return [(url, "llama/cuda.zip", size)]
     if entry == "tts-engine":
         # 注意：release 里那个 `sherpa-onnx-non-streaming-tts-x64-*.exe` 是**演示包**，
         # 跑起来没有任何输出（实测 --help 都挂住）。真正的 CLI 在 tar.bz2 里。
@@ -262,9 +276,9 @@ def _after(entry: str) -> str:
         ok, why = localtts.available()
         return "中文声线就位" + ("" if ok else f"（还差：{why}）")
     """下载完的收尾：解包、写配置。返回一句人话。"""
-    if entry == "llama-cpp":
-        zp = MODELS / "llama" / "llama-cpp.zip"
-        out_dir = MODELS / "llama"
+    if entry in ("llama-cpp", "llama-cpp-cuda"):
+        zp = MODELS / "llama" / ("cuda.zip" if entry == "llama-cpp-cuda" else "cpu.zip")
+        out_dir = MODELS / "llama" / ("cuda" if entry == "llama-cpp-cuda" else "cpu")
         with zipfile.ZipFile(zp) as zf:
             zf.extractall(out_dir)
         exe = ""
