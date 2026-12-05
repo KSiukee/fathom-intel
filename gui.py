@@ -852,6 +852,47 @@ def _local_url(url: str) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
 
 
+def source_host(name: str) -> str:
+    """源名 → 域名（冷却表是按域名存的）。"""
+    try:
+        raw = json.loads((ROOT / "sources.json").read_text(encoding="utf-8"))
+        items = raw if isinstance(raw, list) else (raw.get("sources") or [])
+    except (OSError, ValueError):
+        return ""
+    import intel as _intel
+    for s in items:
+        if s.get("name") == name:
+            return _intel.host_of(str(s.get("url") or ""))
+    return ""
+
+
+def health_info() -> dict:
+    """每个源当前状态：成功条数 / 失败原因 / 还在冷却多久（分钟）。"""
+    try:
+        last = json.loads((DATA / "last_run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        last = {}
+    try:
+        import intel as _intel
+        cd = _intel.load_cooldown()
+    except Exception:  # noqa: BLE001
+        cd = {}
+    out = []
+    for h in last.get("health") or []:
+        name = str(h.get("name") or "")
+        st = str(h.get("state") or "")
+        host = source_host(name)
+        left = 0
+        if host and host in cd:
+            try:
+                import intel as _intel
+                left = int(_intel.cooldown_left(cd, host))
+            except Exception:  # noqa: BLE001
+                left = 0
+        out.append({"name": name, "state": st, "ok": not ("失败" in st or "未知" in st),
+                    "host": host, "cool_min": round(left / 60) if left else 0})
+    return {"sources": out}
+
 def about_info() -> dict:
     """关于页：版本 + 每条能力现在走本地还是在线 + 路径 + 机器。"""
     import platform as _pf
@@ -1082,6 +1123,15 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/digest":
             day = urllib.parse.parse_qs(parsed.query).get("date", [""])[0]
             self.send_json(digest(day or None))
+            return
+        if parsed.path == "/api/read":
+            import reader as _reader
+            target = urllib.parse.parse_qs(parsed.query).get("url", [""])[0]
+            self.send_json(_reader.extract(target) if target
+                           else {"ok": False, "error": "缺 url", "url": ""})
+            return
+        if parsed.path == "/api/health":
+            self.send_json(health_info())
             return
         if parsed.path == "/api/about":
             self.send_json(about_info())
@@ -1401,6 +1451,26 @@ class Handler(BaseHTTPRequestHandler):
             if not STATE["running"]:
                 threading.Thread(target=run_pipeline, args=(category,), daemon=True).start()
             self.send_json({"ok": True, "running": True, "category": category})
+            return
+        if self.path == "/api/retry":
+            # 针对某个失败源：清掉它的域名冷却，然后重跑一轮
+            # （抓取是一整条流水线，单源抓出来没法独立判读/翻译，这点如实写在界面上）
+            body = self._body()
+            try:
+                name = str(json.loads(body.decode("utf-8") or "{}").get("name", ""))
+            except ValueError:
+                name = ""
+            host = source_host(name)
+            if host:
+                import intel as _intel
+                state = _intel.load_cooldown()
+                if state.pop(host, None):
+                    _intel.save_cooldown(state)
+            running = bool(STATE["running"])
+            if not running:
+                threading.Thread(target=run_pipeline, args=("",), daemon=True).start()
+            self.send_json({"ok": True, "host": host, "cleared": bool(host),
+                            "running": running or True})
             return
         if self.path in ("/api/models/download", "/api/models/reset"):
             import downloader as dl

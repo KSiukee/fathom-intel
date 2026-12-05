@@ -92,6 +92,8 @@ button,input{font:inherit;color:inherit}
 .meta{color:var(--weak);font-size:12px}
 .btn{background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:5px 12px;cursor:pointer;transition:background .15s,border-color .15s}
 a.btn{text-decoration:none}
+.btn,.tab,.mini{white-space:nowrap}
+.top .btn,.toolbar .btn{flex:0 0 auto}
 a.btn:hover{text-decoration:none}
 .btn:hover{background:var(--paper-dim)}
 .btn.primary{border-color:var(--accent);color:var(--accent)}
@@ -305,6 +307,14 @@ body.compact .card .links{border-top:0;margin-top:2px;padding-top:0}
   border:1px solid var(--line);border-radius:999px;font-size:12px;cursor:pointer;user-select:none}
 .fp-item.on{border-color:var(--accent);color:var(--accent)}
 .fp-item small{color:var(--weak);font-size:10px}
+
+/* 站内读原文 */
+.readwrap p{margin:0 0 12px;line-height:1.9;font-size:15px;color:var(--ink)}
+.spin{display:inline-block;width:10px;height:10px;border:2px solid var(--line);
+  border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;vertical-align:-1px}
+@keyframes spin{to{transform:rotate(360deg)}}
+.health{display:flex;align-items:center;gap:4px}
+.health .retry{margin-left:auto;padding:0 6px;font-size:10px;white-space:nowrap;flex:0 0 auto;line-height:16px}
 </style>
 </head>
 <body>
@@ -609,7 +619,7 @@ body.compact .card .links{border-top:0;margin-top:2px;padding-top:0}
 <script>
 const $ = (s) => document.querySelector(s);
 const state = { data: null, date: "", filter: "", view: "today", stars: new Set(), starClusters: [], sort: localStorage.getItem("intel-sort") || "score",
-  sel: -1, selSrc: new Set(), selKw: new Set() };
+  sel: -1, selSrc: new Set(), selKw: new Set(), health: null };
 const tierName = {1: "一手", 2: "媒体", 3: "社区"};
 
 function toast(msg, ms = 3200) {
@@ -641,6 +651,7 @@ async function load(date = "") {
     const arcN = data.archived_count || 0;
     $("#openArchive").textContent = arcN ? `归档 ${arcN}` : "归档";
     renderHealth();
+    loadHealth();
     renderStats();
     renderList();
   } catch (e) {
@@ -685,13 +696,39 @@ function renderHealth() {
   box.innerHTML = "";
   const health = (state.data.last_run || {}).health || [];
   if (!health.length) { box.innerHTML = `<div class="hint">抓取后显示</div>`; return; }
+  const extra = state.health || {};   // /api/health：冷却剩余分钟
   health.forEach((h) => {
     const bad = /失败|未知/.test(h.state);
+    const ex = extra[h.name] || {};
+    const cool = ex.cool_min ? ` · 冷却 ${ex.cool_min} 分钟` : "";
     const el = document.createElement("div");
     el.className = "health" + (bad ? " bad" : "");
-    el.innerHTML = `<span><i></i>${esc(h.name)}</span><span>${esc(h.state)}</span>`;
+    el.innerHTML = `<span><i></i>${esc(h.name)}</span><span>${esc(h.state)}${cool}</span>`
+      + (bad ? `<button class="mini retry" data-name="${esc(h.name)}" title="清掉这个源的冷却并重跑一轮抓取">重试</button>` : "");
     box.appendChild(el);
   });
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest(".retry");
+  if (!b) return;
+  b.disabled = true;
+  b.textContent = "…";
+  const r = await (await fetch("/api/retry", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: b.dataset.name }) })).json();
+  toast(r.ok ? (r.cleared ? "已清冷却，重跑一轮抓取…" : "已在抓取中…") : "重试失败", 2600);
+  if (r.running) load(state.date);      // 进度条跟着刷新
+  setTimeout(() => loadHealth(), 1500);
+});
+
+async function loadHealth() {
+  try {
+    const r = await (await fetch("/api/health")).json();
+    const map = {};
+    (r.sources || []).forEach((s) => { map[s.name] = s; });
+    state.health = map;
+    renderHealth();
+  } catch (e) { /* 健康信息拿不到不影响看新闻 */ }
 }
 
 function renderStats() {
@@ -766,6 +803,8 @@ function renderList() {
       <div class="links">${links || `<a href="${esc(safeHref(c.links?.[0]?.url) || "#")}" target="_blank">原文</a>`}
         <button class="starbtn" data-cid="${c.cid}" title="收藏">${state.stars.has(c.cid) ? "★" : "☆"}</button>
         <button class="tts" data-cid="${c.cid}" title="朗读这条">听</button>
+        <button class="read" data-url="${esc(safeHref((c.links && c.links[0] && c.links[0].url) || ""))}"
+                data-title="${esc(title)}" title="在软件里读正文（R 键）">读</button>
         <button class="deepen" data-cid="${c.cid}" data-title="${esc(title)}">深挖</button>
       </div>
     </article>`;
@@ -775,6 +814,32 @@ function renderList() {
     if (e.target.tagName === "A") return;
     el.classList.toggle("open");
   }));
+}
+
+// ── 站内读原文 ─────────────────────────────────────────────
+async function openRead(url, title) {
+  if (!url) { toast("这条没有原文链接"); return; }
+  const body = $("#drawerBody");
+  $("#drawerTitle").textContent = "读 · " + (title || "");
+  $("#drawerTts").style.display = "none";     // 读原文不朗读（那是深挖简报的功能）
+  body.innerHTML = `<div class="muted"><span class="spin"></span> 取正文…</div>`;
+  $("#drawer").classList.add("on");
+  let r;
+  try {
+    r = await (await fetch("/api/read?url=" + encodeURIComponent(url))).json();
+  } catch (e) {
+    r = { ok: false, error: String(e) };
+  }
+  if (!r.ok) {
+    body.innerHTML = `<div class="muted">取不到正文：${esc(r.error || "")}</div>
+      <div style="margin-top:10px"><a class="btn" href="${esc(safeHref(url))}" target="_blank" rel="noopener">在浏览器打开</a></div>`;
+    return;
+  }
+  const paras = (r.paras || []).map((pp) => `<p>${esc(pp)}</p>`).join("");
+  body.innerHTML = `<div class="readwrap">${paras}</div>
+    <div class="fhint" style="margin-top:12px">${esc(r.site || "")} · ${r.chars || 0} 字 ·
+      <a href="${esc(safeHref(url))}" target="_blank" rel="noopener">看原文</a></div>`;
+  body.scrollTop = 0;
 }
 
 function esc(s) {
@@ -899,6 +964,7 @@ function renderHistory(history) {
 }
 
 async function openDeepen(cid, title) {
+  $("#drawerTts").style.display = "";
   currentCid = cid;
   drawerTitle.textContent = "深挖 · " + title;
   drawer.classList.add("on");
@@ -1475,6 +1541,8 @@ async function refreshDownloads() {
   if (st.state !== "running" && dlTimer) { clearInterval(dlTimer); dlTimer = null; }
 }
 document.addEventListener("click", async (e) => {
+  const rd = e.target.closest(".read");
+  if (rd) { e.preventDefault(); openRead(rd.dataset.url, rd.dataset.title); return; }
   const b = e.target.closest("[data-dl]");
   if (!b) return;
   b.disabled = true;
@@ -1932,6 +2000,7 @@ document.addEventListener("keydown", (e) => {
     if (a) window.open(a.href, "_blank", "noopener");
     return;
   }
+  if (k === "r") { const b = el.querySelector(".read"); if (b) b.click(); return; }
   if (k === "s") { const b = el.querySelector(".starbtn"); if (b) b.click(); return; }
   if (k === "d") { const b = el.querySelector(".deepen"); if (b) b.click(); return; }
   if (k === "t") { const b = el.querySelector(".tts"); if (b) b.click(); return; }
@@ -2083,6 +2152,7 @@ load(_wantDay).then(() => {
   lastStamp = (state.data.last_run || {}).finished_at || "";
   const q = new URLSearchParams(location.search);
   if (q.get("deepen")) openDeepen(q.get("deepen"), "");
+  if (q.get("read")) openRead(q.get("read"), "");
   if (q.get("settings")) {
   $("#openSettings").click();
   const _sec = q.get("settings");
