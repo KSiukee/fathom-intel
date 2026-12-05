@@ -830,6 +830,14 @@ function renderList() {
   }));
 }
 
+// 把某张卡标成「选中」（抽屉打开时能看出是哪条）
+function markCard(el) {
+  if (!el) return;
+  const arr = cards();
+  arr.forEach((x) => x.classList.toggle("sel", x === el));
+  state.sel = arr.indexOf(el);
+}
+
 // ── 站内读原文 ─────────────────────────────────────────────
 async function openRead(url, title) {
   if (!url) { toast("这条没有原文链接"); return; }
@@ -1556,7 +1564,7 @@ async function refreshDownloads() {
 }
 document.addEventListener("click", async (e) => {
   const rd = e.target.closest(".read");
-  if (rd) { e.preventDefault(); openRead(rd.dataset.url, rd.dataset.title); return; }
+  if (rd) { e.preventDefault(); markCard(rd.closest(".card")); openRead(rd.dataset.url, rd.dataset.title); return; }
   const b = e.target.closest("[data-dl]");
   if (!b) return;
   b.disabled = true;
@@ -2057,6 +2065,20 @@ function fpBuild() {
     `<div class="fp-grp">关键词</div>` +
     mk([...kws].sort((a, b) => b[1] - a[1]).slice(0, 40), state.selKw, "kw");
 }
+// 抽屉（深挖/读原文）点外面就收起；Esc 也收
+document.addEventListener("click", (e) => {
+  const d = $("#drawer");
+  if (!d || !d.classList.contains("on")) return;
+  if (e.target.closest("#drawer") || e.target.closest(".read")
+      || e.target.closest(".deepen") || e.target.closest("#ttsBar")) return;
+  d.classList.remove("on");
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  const d = $("#drawer");
+  if (d && d.classList.contains("on")) d.classList.remove("on");
+});
+
 $("#openFilter").onclick = () => {
   const p = $("#fpanel");
   p.hidden = !p.hidden;
@@ -2166,7 +2188,12 @@ load(_wantDay).then(() => {
   lastStamp = (state.data.last_run || {}).finished_at || "";
   const q = new URLSearchParams(location.search);
   if (q.get("deepen")) openDeepen(q.get("deepen"), "");
-  if (q.get("read")) openRead(q.get("read"), "");
+  if (q.get("read")) {
+    const want = q.get("read");
+    const hit = document.querySelector(`#list .card .read[data-url="${CSS.escape(want)}"]`);
+    if (hit) markCard(hit.closest(".card"));
+    openRead(want, hit ? (hit.dataset.title || "") : "");
+  }
   if (q.get("settings")) {
   $("#openSettings").click();
   const _sec = q.get("settings");
