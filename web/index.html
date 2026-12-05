@@ -1310,13 +1310,18 @@ function dlRow(id, meta, st) {
   } else if (failed) {
     extra = `<div class="fhint" style="margin:4px 0 0;color:var(--danger,#e06c75)">✗ ${esc(st.msg)}</div>`;
   }
+  const fit = meta.fit || "ok";
+  let badge = "";
+  if (fit === "bad") badge = `<span class="fhint" style="margin:0;color:var(--danger,#e06c75)">⚠ 这台跑不动</span>`;
+  else if (fit === "tight") badge = `<span class="fhint" style="margin:0;color:#d9a441">⚠ 偏紧</span>`;
   const btn = running ? `<button class="btn" disabled>下载中</button>`
-    : `<button class="btn" data-dl="${id}">${done ? "重新下载" : "下载"}</button>`;
+    : `<button class="btn" data-dl="${id}" ${fit === "bad" ? "disabled title='你的机器跑不动，建议走云端'" : ""}>${done ? "重新下载" : "下载"}</button>`;
+  const why = meta.fit_why ? `<div class="fhint" style="margin:4px 0 0">${esc(meta.fit_why)}</div>` : "";
   return `<div style="padding:8px 0;border-top:1px solid var(--line)">
     <div style="display:flex;align-items:center;gap:8px">
-      <b style="font-size:13.5px">${esc(meta.label)}</b>
+      <b style="font-size:13.5px">${esc(meta.label)}</b>${badge}
       <span class="fhint" style="margin:0;flex:1">${esc(meta.note)}</span>${btn}
-    </div>${extra}</div>`;
+    </div>${why}${extra}</div>`;
 }
 async function refreshDownloads() {
   const st = await (await fetch("/api/models/status")).json();
@@ -1326,7 +1331,18 @@ async function refreshDownloads() {
   let install = "";
   if (st.installed?.exe) install += `<div class="fhint" style="margin:0">引擎：${esc(st.installed.exe)}</div>`;
   if (st.installed?.model) install += `<div class="fhint" style="margin:0">模型：${esc(st.installed.model)}</div>`;
-  box.innerHTML = rows + install;
+  const hw = st.system || {};
+  let hwLine = "";
+  if (hw.gpu_name) {
+    hwLine = `<div class="fhint" style="margin:2px 0 6px">
+      这台机器：<b>${esc(hw.gpu_name)}</b>（${hw.best_vram}GB 显存）· ${hw.ram_gb}GB 内存 · ${hw.cpu} 核
+      → <b>${esc(hw.tier_label || "")}</b>${hw.recommend ? "，推荐 " + esc(hw.recommend) : ""}
+    </div>`;
+  }
+  const lowNote = (hw.tier !== undefined && hw.tier <= 1)
+    ? `<div class="fhint" style="margin:2px 0 8px;color:#d9a441">${esc(hw.note || "")}</div>`
+    : "";
+  box.innerHTML = hwLine + lowNote + rows + install;
   const hint = $("#dlHint");
   if (hint) hint.textContent = st.state === "running" ? "下载中，可以继续用别的功能" : "可选：本地推理不花钱、可离线";
   if (st.state === "running" && !dlTimer) dlTimer = setInterval(refreshDownloads, 1200);

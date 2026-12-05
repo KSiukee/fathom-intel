@@ -51,8 +51,13 @@ REGISTRY = {
     },
     "qwen3-8b-q4": {
         "label": "Qwen3-8B Q4_K_M（约 5.0GB）",
-        "note": "本地翻译/判别用；显存够就 `-ngl 99`，不够会自动走 CPU",
+        "note": "本地翻译/判别用；需要 8GB 以上显存，否则一部分会跑 CPU",
         "approx": 5_030_000_000,
+    },
+    "qwen3-4b-q4": {
+        "label": "Qwen3-4B Q4_K_M（约 2.5GB）",
+        "note": "中低配用：4GB 显存或 16GB 内存就能跑，质量比 8B 差一些",
+        "approx": 2_500_000_000,
     },
 }
 
@@ -74,8 +79,22 @@ def status() -> dict:
         s["elapsed"] = int(time.time() - s["started"])
     else:
         s["elapsed"] = 0
-    s["registry"] = {k: {"label": v["label"], "note": v["note"], "approx": v["approx"]}
-                     for k, v in REGISTRY.items()}
+    try:
+        import sysinfo
+        hw = sysinfo.probe()
+    except Exception:  # noqa: BLE001
+        hw = {}
+    s["system"] = hw
+    reg = {}
+    for k, v in REGISTRY.items():
+        item = {"label": v["label"], "note": v["note"], "approx": v["approx"]}
+        try:
+            import sysinfo
+            item["fit"], item["fit_why"] = sysinfo.fit(k, {})
+        except Exception:  # noqa: BLE001
+            item["fit"], item["fit_why"] = "ok", ""
+        reg[k] = item
+    s["registry"] = reg
     s["installed"] = installed()
     return s
 
@@ -184,6 +203,9 @@ def resolve(entry: str) -> list[tuple[str, str, int]]:
     if entry == "qwen3-8b-q4":
         return [("https://modelscope.cn/models/Qwen/Qwen3-8B-GGUF/resolve/master/"
                  "Qwen3-8B-Q4_K_M.gguf", "qwen3-8b-q4.gguf", 5_030_000_000)]
+    if entry == "qwen3-4b-q4":
+        return [("https://modelscope.cn/models/Qwen/Qwen3-4B-GGUF/resolve/master/"
+                 "Qwen3-4B-Q4_K_M.gguf", "qwen3-4b-q4.gguf", 2_500_000_000)]
     raise ValueError(f"未知的下载项：{entry}")
 
 
@@ -255,8 +277,8 @@ def _after(entry: str) -> str:
         wrote = _write_cfg_key("local_model", "exe", exe)
         return (f"llama.cpp 已就位：{Path(exe).parent}"
                 + ("（已写进配置）" if wrote else "（保留你原来的配置，没覆盖）"))
-    if entry == "qwen3-8b-q4":
-        gguf = MODELS / "qwen3-8b-q4.gguf"
+    if entry in ("qwen3-8b-q4", "qwen3-4b-q4"):
+        gguf = MODELS / f"{entry}.gguf"
         if not gguf.exists():
             return "模型文件没落地"
         wrote = _write_cfg_key("local_model", "model", str(gguf))

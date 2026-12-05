@@ -573,4 +573,33 @@ finally:
     intel._open = _orig_open
     intel.FETCH_TIMEOUT["s"] = 12
 
+# ── 硬件档位：别让核显机器下 5GB 白下
+import sysinfo as _si
+_real_gpus, _real_ram = _si.gpus, _si.ram_gb
+def _fake(vram, ram):
+    _si.gpus = lambda: ([{"name": "假显卡", "vram_gb": vram}] if vram > 0 else [])
+    _si.ram_gb = lambda: ram
+try:
+    _fake(16, 32); _p = _si.probe()
+    ck("高配 → 推荐 8B", _p["tier"] == 3 and _p["recommend"] == "qwen3-8b-q4", _p)
+    _fake(6, 16); _p = _si.probe()
+    ck("中配 → 推荐 4B", _p["tier"] == 2 and _p["recommend"] == "qwen3-4b-q4", _p)
+    _fake(0, 32); _p = _si.probe()
+    ck("无独显但内存大 → 仍推荐 4B", _p["recommend"] == "qwen3-4b-q4", _p)
+    _fake(0, 6); _p = _si.probe()
+    ck("低配 → 不推荐任何本地模型", _p["recommend"] == "" and "云端" in _p["note"], _p)
+
+    _fake(16, 32)
+    ck("8B 在高配上 ok", _si.fit("qwen3-8b-q4", {})[0] == "ok")
+    _fake(0, 6)
+    ck("8B 在低配上 bad", _si.fit("qwen3-8b-q4", {})[0] == "bad")
+    ck("4B 在低配上也是 bad", _si.fit("qwen3-4b-q4", {})[0] == "bad")
+    _fake(6, 16)
+    ck("6GB 显存跑 8B 判偏紧", _si.fit("qwen3-8b-q4", {})[0] == "tight")
+    _fake(16, 32)
+    ck("引擎类不看显存（永远 ok）", _si.fit("tts-engine", {})[0] == "ok"
+       and _si.fit("llama-cpp", {})[0] == "ok")
+finally:
+    _si.gpus, _si.ram_gb = _real_gpus, _real_ram
+
 main()
