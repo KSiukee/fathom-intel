@@ -754,4 +754,14 @@ try:
 finally:
     _pp.PAPERS = _ppd
 
+# ── 本地模型预热：云端不预热、本地起线程、没预热过时 wait 立刻返回
+import intel as _it2
+ck("云端 base 不预热", _it2.warm_llm_async({"translate": {"base_url": "https://api.deepseek.com/v1"}}) is False)
+_it2._WARM["thread"] = None
+ck("没预热过 wait 立即 False", _it2.wait_warm(1) is False)
+_ok = _it2.warm_llm_async({"translate": {"base_url": "http://127.0.0.1:1/v1", "model": "x"}})
+ck("本地 base 会起预热线程", _ok is True)
+ck("连不上时 wait 有界返回（不是无限等）", _it2.wait_warm(3) in (True, False))
+_it2._WARM["thread"] = None      # 清掉，别影响后续用例
+
 main()

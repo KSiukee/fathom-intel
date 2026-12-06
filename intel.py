@@ -1032,6 +1032,65 @@ def online_endpoint(cfg: dict, think: bool = True) -> dict | None:
             "api_key": key, "timeout": 120, "no_think": not think}
 
 
+_WARM: dict = {"thread": None, "ok": False, "err": "", "at": 0.0}
+
+
+def warm_llm_async(cfg: dict) -> bool:
+    """把本地端点「捂热」，**不阻塞**。
+
+    为什么需要：本地模型第一次请求要等权重进显存（llama-server 冷启 6~60 秒，
+    Strata 冷启 20~50 秒）。以前是抓取前同步等它醒，白等几十秒。
+    现在抓取一开始就并发发一个 1 token 的请求，抓源照跑，判读/翻译前再等它。
+    云端端点不用预热（直接返回 False）。
+    """
+    import threading
+
+    tr = llm_endpoint(cfg, "translate")
+    base = (tr.get("base_url") or "").rstrip("/")
+    if not base or not _local_url(base):
+        return False
+    t = _WARM.get("thread")
+    if t is not None and t.is_alive():
+        return True
+
+    def run() -> None:
+        import time as _t
+        _WARM["at"] = _t.time()
+        payload = {"model": tr.get("model") or "local", "max_tokens": 1,
+                   "messages": [{"role": "user", "content": "hi"}]}
+        if tr.get("no_think") and not is_deepseek(base, tr.get("model")):
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        req = urllib.request.Request(
+            base + "/chat/completions", data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json",
+                     "Authorization": "Bearer " + (tr.get("api_key") or "sk-local"),
+                     "User-Agent": UA})
+        try:
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                resp.read()
+            _WARM["ok"] = True
+        except Exception as exc:  # noqa: BLE001
+            _WARM["ok"] = False
+            _WARM["err"] = f"{type(exc).__name__}: {exc}"
+            log(f"[warm] 预热失败：{_WARM['err']}")
+
+    _WARM.update(ok=False, err="")
+    _WARM["thread"] = threading.Thread(target=run, daemon=True)
+    _WARM["thread"].start()
+    return True
+
+
+def wait_warm(timeout: float = 90.0) -> bool:
+    """等预热完成，最多 timeout 秒。没起过预热就直接返回（不增加延迟）。"""
+    t = _WARM.get("thread")
+    if t is None:
+        return False
+    if t.is_alive():
+        log(f"[warm] 等本地模型就绪（最多 {int(timeout)}s）…")
+        t.join(timeout)
+    return bool(_WARM.get("ok"))
+
+
 def llm_json(prompt: str, tr: dict, timeout: float = 300,
              max_tokens: int = 2500, kind: str = "") -> dict | None:
     base = (tr.get("base_url") or "").rstrip("/")
@@ -1452,6 +1511,7 @@ def profile_prompt(prof: dict, today: str, rows: list[dict]) -> str:
 
 
 def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]], str]:
+    wait_warm(90)                     # 抓源已跑完，这时等模型醒；没预热过就是空操作
     """本地模型判时效/可信/是否新闻；结果缓存 7 天。失败时原样返回（不拦流程）。"""
     jcfg = cfg.get("judge", {})
     if not jcfg.get("enabled", True):
@@ -1677,6 +1737,7 @@ def tr_cache_prune() -> None:
 
 
 def maybe_translate(clusters: list[list[dict]], cfg: dict) -> tuple[dict[str, dict], str]:
+    wait_warm(60)
     tr = resolve_key(cfg.get("translate", {}), cfg)
     if not tr.get("enabled", True):
         return {}, "翻译已关闭"

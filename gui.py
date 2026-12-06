@@ -978,7 +978,11 @@ def ensure_llm() -> str:
         # 本地模式下每轮都会以为没起、再拉一个模型起来并空等 90 秒。
         try:
             cfg0 = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
-            port0 = int((cfg0.get("local_model") or {}).get("port") or 8099)
+            tr0 = (cfg0.get("translate") or {}).get("base_url") or ""
+            m0 = re.search(r":(\d{2,5})", str(tr0))
+            # 优先用 translate 端点的端口：端点可能不是 llama-server（比如 Strata），
+            # 拿 local_model.port 去探会对错地方
+            port0 = int(m0.group(1)) if m0 else int((cfg0.get("local_model") or {}).get("port") or 8099)
         except (OSError, ValueError, TypeError):
             port0 = 8099
         for cand in {port0, 8081}:
@@ -1033,10 +1037,23 @@ def run_pipeline(category: str = "") -> None:
         if not load_config_sources():
             STATE["error"] = "没有信源：先在设置里加 RSS，或恢复 sources.json"
             return
-        # 端点指云端时**不要**去拉本地模型：白等几分钟、白占十几 GB 显存
+        # 端点指云端时**不要**去拉本地模型：白等几分钟、白占十几 GB 显存。
+        # 本地端点也**不要同步等**——以前 ensure_llm() 会阻塞到模型加载完（最长 90s），
+        # 抓源干等着。现在改成：后台唤醒 + 并发抓源，判读/翻译前再等（intel.wait_warm）。
         _tr_base = (load_config().get("translate") or {}).get("base_url", "")
         if ("127.0.0.1" in _tr_base) or ("localhost" in _tr_base):
-            STATE["llm"] = ensure_llm()
+            import intel as _intel
+            cfg_now = load_config()
+            _intel.warm_llm_async(cfg_now)
+
+            def _wake() -> None:
+                try:
+                    STATE["llm"] = ensure_llm()
+                except Exception as exc:  # noqa: BLE001
+                    STATE["llm"] = f"唤醒失败：{type(exc).__name__}"
+
+            threading.Thread(target=_wake, daemon=True).start()
+            STATE["llm"] = "本地模型唤醒中（抓取不等它）"
         else:
             STATE["llm"] = "云端端点，跳过本地模型"
         if getattr(sys, "frozen", False):
