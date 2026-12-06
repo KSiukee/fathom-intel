@@ -369,6 +369,8 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
 .revbadge2{background:rgba(255,255,255,.06);border-radius:6px;padding:1px 7px;font-size:12px;color:var(--weak)}
 .revlabel{font-size:12px;color:var(--weak);margin-top:6px}
 .revtext{font-size:13.5px;line-height:1.8;white-space:pre-wrap}
+
+.pick-why{display:block;margin:2px 0 0 18px;font-size:11px;color:var(--weak)}
 </style>
 </head>
 <body>
@@ -423,7 +425,7 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
   </main>
   <aside class="right">
     <div class="side-h">今日</div><div id="stats"></div>
-    <div class="side-h">今天最值得读</div><div id="top3"></div>
+    <div class="side-h">另外值得看</div><div id="top3"></div>
     <div class="side-h">关键词 <button class="mini" id="editTopics">管理</button></div><div class="kw" id="kw"></div>
     <div class="side-h">关于</div>
     <p class="hint">本地抓取 · 本地 Qwen3.5-9B（翻译/判别/深挖）· 原文与译文并列保留。抓取在后台跑，约 1 分钟。</p>
@@ -810,7 +812,9 @@ function renderStats() {
     ["条目", `${list.length} 组`],
     ["已翻译", `${translated} / ${list.length}`],
     ["信源", `${sources.size} 个`],
-    ["花费", `<a href="#" id="openLedger">${ledgerToday === null ? "—" : "¥" + ledgerToday.toFixed(2)}</a>`],
+    ["花费", `<a href="#" id="openLedger" title="本地推理不计费；这里只算在线调用（搜索/深挖）。点开看明细">${
+           ledgerToday === null ? "—"
+             : (ledgerToday < 0.005 ? "本地" : "¥" + ledgerToday.toFixed(2))}</a>`],
   ].map(([k, v]) => `<div class="stat"><span>${k}</span><b>${v}</b></div>`).join("");
   const ol = $("#openLedger");
   if (ol) ol.onclick = (e) => { e.preventDefault(); openLedger(); };
@@ -2530,15 +2534,45 @@ document.addEventListener("keydown", (e) => {
   if (k === "t") { const b = el.querySelector(".tts"); if (b) b.click(); return; }
 });
 
+// 以前是「按分数取前三条」——列表本来就按分数排，前三条就是卡片前三张，等于没说。
+// 试过「多源/小众/长文」，结果把存储卡促销、数据集仓库推上来了。
+// 最后定的口径：**可信度 ≥4 且不在列表头三条**，按分数取三条，再挡掉标题几乎重复的。
 function renderTop3() {
   const box = $("#top3");
   if (!box) return;
   const list = ((state.data || {}).clusters || []).filter((c) => c.news !== 0);
-  const top = list.slice().sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, 3);
-  box.innerHTML = top.length
-    ? top.map((c, i) => `<div class="pick" data-cid="${esc(c.cid)}" title="${esc(c.why || "")}">
-        <i>${i + 1}</i><b>${esc(c.title_zh || c.title)}</b></div>`).join("")
-    : `<div class="hint">还没有数据</div>`;
+  if (!list.length) { box.innerHTML = `<div class="hint">还没有数据</div>`; return; }
+
+  const byScore = list.slice().sort((a, b) => (b.score || 0) - (a.score || 0));
+  const shown = new Set(byScore.slice(0, 3).map((c) => c.cid));   // 列表头三条不重复推
+
+  const words = (c) => new Set(String(c.title_zh || c.title || "")
+    .toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/).filter((w) => w.length > 1));
+  const picked = [], seenTitles = [];
+  const pool = byScore.filter((c) => !shown.has(c.cid));
+
+  for (const cut of [4, 3]) {                 // 先只要可信 4，不够才放宽到 3
+    for (const c of pool) {
+      if (picked.length >= 3) break;
+      if ((c.credible || 0) < cut) continue;
+      const w = words(c);
+      const dup = seenTitles.some((prev) => {
+        const inter = [...w].filter((x) => prev.has(x)).length;
+        return inter / Math.max(1, Math.min(w.size, prev.size)) > 0.6;   // 标题太像就不重复推
+      });
+      if (dup) continue;
+      picked.push({ c, why: (c.indep || 1) >= 2 ? `${c.indep} 家独立报道` : `可信 ${c.credible}/5` });
+      seenTitles.push(w);
+    }
+    if (picked.length >= 3) break;
+  }
+  if (!picked.length) {
+    box.innerHTML = `<div class="hint">今天没有别的可推荐</div>`;
+    return;
+  }
+  box.innerHTML = picked.map((p, i) => `<div class="pick" data-cid="${esc(p.c.cid)}" title="${esc(p.c.why || "")}">
+      <i>${i + 1}</i><b>${esc(p.c.title_zh || p.c.title)}</b>
+      <span class="pick-why">${esc(p.why)}</span></div>`).join("");
 }
 document.addEventListener("click", (e) => {
   const pick = e.target.closest("#top3 .pick");
