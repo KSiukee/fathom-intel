@@ -1,5 +1,31 @@
 # 更新日志
 
+## 0.37.2 — 2026-12-06
+
+点空白处收起抽屉后，**卡片的高亮没取消**（抽屉关了、卡片还亮着，像还选着）。
+
+根因：关闭抽屉有三条路（✕ / Esc / 点空白处），只有前两条顺手清了高亮，
+第三条只做了 `classList.remove("on")`。现在统一走 `closeDrawer()`：
+收抽屉 + 清 `.sel` + 重置 `state.sel/paper/paperView` + 停简报轮询。
+
+### 顺带：能做「真点击」验证了
+
+以前验前端只能 `--dump-dom` 看首屏，点不了按钮 —— 所以「id 传 undefined」
+「高亮不取消」这类 bug 都是你点出来的。新增 `tools/ui_probe.py`：
+手写 WebSocket 的最小 CDP 客户端（纯标准库），可以真的点按钮、读状态、截图。
+
+```bash
+python tools/ui_probe.py "http://127.0.0.1:5360/" \
+  --js "document.querySelector('#list .card .read').click()" \
+  --js "document.querySelectorAll('#list .card.sel').length" \
+  --js "document.body.click(); document.querySelectorAll('#list .card.sel').length" \
+  --shot shot.png
+→ null → 1 → 0          # 点开=1 张高亮，点空白=0 张
+```
+
+这次的修复就是用它的真实点击验证的：点开 1 张高亮 → 点空白 0 张 → Esc 也是 0 张。
+
+
 ## 0.37.1 — 2026-12-06
 
 两处侧栏体验。

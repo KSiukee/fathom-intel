@@ -1433,8 +1433,22 @@ function renderProgress(st) {
 }
 
 const drawer = $("#drawer"), drawerBody = $("#drawerBody"), drawerTitle = $("#drawerTitle");
-$("#drawerClose").onclick = () => drawer.classList.remove("on");
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") drawer.classList.remove("on"); });
+
+// 收抽屉要连「选中高亮」一起清：以前只有 ✕ 和 Esc 清，点空白处不清，
+// 结果抽屉关了、卡片还亮着，看着像还选着它。
+function closeDrawer() {
+  const d = $("#drawer");
+  if (d) d.classList.remove("on");
+  document.querySelectorAll("#list .card.sel").forEach((x) => x.classList.remove("sel"));
+  state.sel = -1;
+  state.paper = null;
+  state.paperView = "orig";
+  clearInterval(state.briefTimer);
+  state.briefTimer = null;
+}
+
+$("#drawerClose").onclick = () => closeDrawer();
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
 
 function renderBrief(d) {
   const sec = (title, items) => items && items.length
@@ -2601,18 +2615,13 @@ function fpBuild() {
     `<div class="fp-grp">关键词</div>` +
     mk([...kws].sort((a, b) => b[1] - a[1]).slice(0, 40), state.selKw, "kw");
 }
-// 抽屉（深挖/读原文）点外面就收起；Esc 也收
+// 抽屉（深挖/读原文）点外面就收起；Esc 也收（都走 closeDrawer，连带清高亮）
 document.addEventListener("click", (e) => {
   const d = $("#drawer");
   if (!d || !d.classList.contains("on")) return;
   if (e.target.closest("#drawer") || e.target.closest(".read")
       || e.target.closest(".deepen") || e.target.closest("#ttsBar")) return;
-  d.classList.remove("on");
-});
-document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape") return;
-  const d = $("#drawer");
-  if (d && d.classList.contains("on")) d.classList.remove("on");
+  closeDrawer();
 });
 
 $("#openFilter").onclick = () => {
