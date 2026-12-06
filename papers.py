@@ -45,6 +45,49 @@ def _dir() -> Path:
     return PAPERS
 
 
+def _read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def _write_json(path: Path, data) -> None:
+    try:
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _stars_path() -> Path:
+    return _dir() / "stars.json"
+
+
+def _seen_path() -> Path:
+    return _dir() / "seen.json"
+
+
+def stars() -> dict:
+    """{id: {"title":..., "at": iso}}"""
+    return _read_json(_stars_path(), {})
+
+
+def toggle_star(pid: str, title: str = "") -> dict:
+    pid = _safe_id(pid)
+    st = stars()
+    if pid in st:
+        st.pop(pid, None)
+    else:
+        st[pid] = {"title": title[:200], "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    _write_json(_stars_path(), st)
+    return {"ok": True, "starred": pid in st, "count": len(st)}
+
+
+def seen() -> dict:
+    """{id: 首次看到的日期 YYYY-MM-DD}"""
+    return _read_json(_seen_path(), {})
+
+
 def _safe_id(pid: str) -> str:
     """只留字母数字点横线，防路径穿越（cid 那次教训）。
 
@@ -103,7 +146,42 @@ def _parse_feed(xml: bytes) -> list[dict]:
     return out
 
 
-def list_papers(cfg: dict, force: bool = False) -> dict:
+def _decorate(items: list[dict], include_old: bool = False) -> dict:
+    """给每条打上 星标 / 是否今天第一次见，并把「以前看过的」过滤掉。
+
+    跨天去重就靠 `seen.json`：第一次见到某篇时记下当天日期；
+    之后再出现、且不是今天第一次见、也没打星 → 不显示（省得每天翻同样 25 篇）。
+    """
+    today = time.strftime("%Y-%m-%d")
+    st = stars()
+    sn = seen()
+    touched = False
+    out: list[dict] = []
+    hidden = 0
+    for it in items:
+        pid = str(it.get("id") or "")
+        if not pid:
+            continue
+        first = sn.get(pid)
+        if first is None:
+            sn[pid] = today
+            touched = True
+            first = today
+        row = dict(it)
+        row["starred"] = pid in st
+        row["is_new"] = (first == today)
+        row["first_seen"] = first
+        if not include_old and not row["is_new"] and not row["starred"]:
+            hidden += 1
+            continue
+        out.append(row)
+    if touched:
+        _write_json(_seen_path(), sn)
+    return {"items": out, "hidden_old": hidden, "starred": len(st),
+            "new_count": sum(1 for x in out if x["is_new"])}
+
+
+def list_papers(cfg: dict, force: bool = False, include_old: bool = False) -> dict:
     """拉列表（有 3 小时缓存）。**只由「点论文栏目」触发，不在日常抓取里。**"""
     path = _dir() / "list.json"
     if not force and path.exists():
@@ -111,7 +189,7 @@ def list_papers(cfg: dict, force: bool = False) -> dict:
             cached = json.loads(path.read_text(encoding="utf-8"))
             if time.time() - float(cached.get("at") or 0) < LIST_TTL:
                 return {"ok": True, "cached": True, "at": cached.get("at"),
-                        "items": cached.get("items") or [], "error": ""}
+                        **_decorate(cached.get("items") or [], include_old), "error": ""}
         except (OSError, ValueError):
             pass
     cats = _cfg_cats(cfg)
@@ -126,7 +204,7 @@ def list_papers(cfg: dict, force: bool = False) -> dict:
             try:
                 old = json.loads(path.read_text(encoding="utf-8"))
                 return {"ok": True, "cached": True, "stale": True, "at": old.get("at"),
-                        "items": old.get("items") or [],
+                        **_decorate(old.get("items") or [], include_old),
                         "error": f"{type(exc).__name__}：拉取失败，显示上次的"}
             except (OSError, ValueError):
                 pass
@@ -134,11 +212,9 @@ def list_papers(cfg: dict, force: bool = False) -> dict:
     if not items:
         return {"ok": False, "items": [], "error": "arXiv 没返回条目"}
     blob = {"at": time.time(), "cats": cats, "items": items}
-    try:
-        path.write_text(json.dumps(blob, ensure_ascii=False), encoding="utf-8")
-    except OSError:
-        pass
-    return {"ok": True, "cached": False, "at": blob["at"], "items": items, "error": ""}
+    _write_json(path, blob)
+    return {"ok": True, "cached": False, "at": blob["at"],
+            **_decorate(items, include_old), "error": ""}
 
 
 # ------------------------------------------------------------------ 正文

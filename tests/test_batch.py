@@ -701,4 +701,28 @@ ck("id 带版本号", _rows[0]["id"] == "2612.00001v2", _rows[0]["id"])
 ck("标题空白归一", _rows[0]["title"] == "A Test Title", _rows[0]["title"])
 ck("日期截到天", _rows[0]["published"] == "2026-12-03", _rows[0]["published"])
 
+# ── 论文：星标 / 跨天去重（用临时目录，不碰真数据）
+import tempfile as _tf
+_pp_dir = _pp.PAPERS
+_tmp = Path(_tf.mkdtemp(prefix="fathom-papers-"))
+_pp.PAPERS = _tmp
+try:
+    _items = [{"id": "a1", "title": "A"}, {"id": "b2", "title": "B"}]
+    _d1 = _pp._decorate(_items)
+    ck("首见都算新", _d1["new_count"] == 2 and _d1["hidden_old"] == 0, _d1)
+    # 把 a1 改成「昨天看过」
+    _sn = _pp.seen(); _sn["a1"] = "2026-01-01"; _pp._write_json(_pp._seen_path(), _sn)
+    _d2 = _pp._decorate(_items)
+    ck("昨天看过的被隐藏", _d2["hidden_old"] == 1 and len(_d2["items"]) == 1, _d2)
+    ck("剩下的是没看过的", _d2["items"][0]["id"] == "b2", _d2["items"])
+    _pp.toggle_star("a1", "A")
+    _d3 = _pp._decorate(_items)
+    ck("打星后旧闻也显示", len(_d3["items"]) == 2 and _d3["hidden_old"] == 0, _d3)
+    ck("星标标记传播到条目", any(x["id"] == "a1" and x["starred"] for x in _d3["items"]))
+    _d4 = _pp._decorate(_items, include_old=True)
+    ck("include_old 不隐藏", len(_d4["items"]) == 2)
+    ck("取消星标", _pp.toggle_star("a1")["starred"] is False)
+finally:
+    _pp.PAPERS = _pp_dir
+
 main()

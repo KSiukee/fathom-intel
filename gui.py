@@ -1126,8 +1126,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/papers":
             import papers as _papers
-            force = urllib.parse.parse_qs(parsed.query).get("force", [""])[0] == "1"
-            self.send_json(_papers.list_papers(load_config(), force=force))
+            qs = urllib.parse.parse_qs(parsed.query)
+            force = qs.get("force", [""])[0] == "1"
+            allp = qs.get("all", [""])[0] == "1"
+            self.send_json(_papers.list_papers(load_config(), force=force, include_old=allp))
             return
         if parsed.path == "/api/papers/detail":
             import papers as _papers
@@ -1489,6 +1491,18 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=run_pipeline, args=("",), daemon=True).start()
             self.send_json({"ok": True, "host": host, "cleared": bool(host),
                             "running": running or True})
+            return
+        if self.path == "/api/papers/star":
+            import papers as _papers
+            try:
+                payload = json.loads(self._body().decode("utf-8") or "{}")
+            except ValueError:
+                payload = {}
+            try:
+                self.send_json(_papers.toggle_star(str(payload.get("id") or ""),
+                                                  str(payload.get("title") or "")))
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 400)
             return
         if self.path == "/api/papers/translate":
             import papers as _papers

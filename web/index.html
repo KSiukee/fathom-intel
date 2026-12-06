@@ -340,6 +340,12 @@ body.compact .card .links .deepen{margin-left:0}
 .paperbody .pen{color:var(--ink-soft);font-size:13.5px;line-height:1.7;margin:0 0 6px}
 .paperbody .pzh-t{color:var(--ink);font-size:14.5px;line-height:1.9;margin:0 0 14px}
 .paperbody .muted-skip{color:var(--weak);font-size:12px}
+
+.paperhead{display:flex;align-items:center;gap:6px;margin:0 0 8px;font-size:12px;color:var(--ink-soft);flex-wrap:wrap}
+.paperhead .spacer{flex:1}
+.paperhead .btn{padding:2px 8px;font-size:11.5px}
+.links .pstar{background:transparent;border:0;color:var(--accent);font-size:15px;cursor:pointer;padding:0 3px;line-height:1}
+.links .pstar:hover{transform:scale(1.15)}
 </style>
 </head>
 <body>
@@ -646,7 +652,8 @@ body.compact .card .links .deepen{margin-left:0}
 const $ = (s) => document.querySelector(s);
 const state = { data: null, date: "", filter: "", view: "today", stars: new Set(), starClusters: [], sort: localStorage.getItem("intel-sort") || "score",
   sel: -1, selSrc: new Set(), selKw: new Set(), health: null,
-  papers: null, paper: null, paperView: "both", paperTimer: null };
+  papers: null, paper: null, paperView: "both", paperTimer: null,
+  papersAll: false, paperStarOnly: false };
 const tierName = {1: "一手", 2: "媒体", 3: "社区"};
 
 function toast(msg, ms = 3200) {
@@ -851,7 +858,10 @@ async function loadPapers(force) {
   box.innerHTML = `<div class="muted"><span class="spin"></span> 拉 arXiv 列表…</div>`;
   let r;
   try {
-    r = await (await fetch("/api/papers" + (force ? "?force=1" : ""))).json();
+    const qs = [];
+    if (force) qs.push("force=1");
+    if (state.papersAll) qs.push("all=1");
+    r = await (await fetch("/api/papers" + (qs.length ? "?" + qs.join("&") : ""))).json();
   } catch (e) {
     r = { ok: false, items: [], error: String(e) };
   }
@@ -872,9 +882,18 @@ function renderPapers() {
     return;
   }
   const note = r.cached ? "（缓存）" : "（刚拉的）";
-  box.innerHTML = `<div class="fhint" style="margin:0 0 8px">
-      共 ${items.length} 篇 · ${note} · 点「读」看全文，点「译摘要」只花约 0.1 分
-    </div>` + items.map((it) => {
+  const shown = state.paperStarOnly ? items.filter((x) => x.starred) : items;
+  const hidden = r.hidden_old || 0;
+  const head = `<div class="paperhead">
+      <span>共 ${shown.length} 篇 · ${note}${r.new_count != null ? ` · 新 ${r.new_count}` : ""}${
+        hidden ? ` · 已隐藏 ${hidden} 篇以前看过的` : ""}</span>
+      <span class="spacer"></span>
+      <button class="btn ${state.paperStarOnly ? "primary" : ""}" id="paperStarOnly">只看星标${
+        r.starred ? ` (${r.starred})` : ""}</button>
+      <button class="btn" id="paperAll">${state.papersAll ? "只看新的" : "显示全部"}</button>
+      <button class="btn" id="paperForce">刷新</button>
+    </div>`;
+  box.innerHTML = head + (shown.length ? shown.map((it) => {
     const when = (it.published || "").slice(5);
     const who = (it.authors || [])[0] || "";
     return `<article class="card paper" data-pid="${esc(it.id)}">
@@ -886,12 +905,20 @@ function renderPapers() {
       </div>
       <div class="sum">${esc(it.abstract)}</div>
       <div class="links">
+        <button class="pstar" data-pid="${esc(it.id)}" data-title="${esc(it.title)}"
+          title="${it.starred ? "取消星标" : "加星标（收藏）"}">${it.starred ? "★" : "☆"}</button>
         <button class="paper-read" data-pid="${esc(it.id)}">读</button>
         <button class="paper-abs" data-pid="${esc(it.id)}" title="只翻标题+摘要，约 0.1 分">译摘要</button>
         <span class="pzh" data-pid="${esc(it.id)}"></span>
       </div>
     </article>`;
-  }).join("");
+  }).join("") : `<div class="empty">${state.paperStarOnly ? "还没有星标论文" : "今天没有新论文"}</div>`);
+  const so = $("#paperStarOnly");
+  if (so) so.onclick = () => { state.paperStarOnly = !state.paperStarOnly; renderPapers(); };
+  const pa = $("#paperAll");
+  if (pa) pa.onclick = () => { state.papersAll = !state.papersAll; loadPapers(false); };
+  const pf = $("#paperForce");
+  if (pf) pf.onclick = () => loadPapers(true);
 }
 
 async function translateAbstract(btn) {
@@ -996,7 +1023,20 @@ function pollPaper(pid) {
   }, 1500);
 }
 
-document.addEventListener("click", (e) => {
+document.addEventListener("click", async (e) => {
+  const ps = e.target.closest(".pstar");
+  if (ps) {
+    e.stopPropagation();
+    const r = await (await fetch("/api/papers/star", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: ps.dataset.pid, title: ps.dataset.title }) })).json();
+    if (r.ok) {
+      ps.textContent = r.starred ? "★" : "☆";
+      const it = (state.papers?.items || []).find((x) => x.id === ps.dataset.pid);
+      if (it) it.starred = r.starred;
+    } else toast("星标失败：" + (r.error || ""), 3000);
+    return;
+  }
   const rd = e.target.closest(".paper-read");
   if (rd) { openPaper(rd.dataset.pid); return; }
   const ab = e.target.closest(".paper-abs");
