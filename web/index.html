@@ -1159,8 +1159,11 @@ async function refresh() {
       renderProgress(null);
       if (st.error) toast("抓取失败：" + st.error.slice(0, 160));
       else toast(`抓取完成，用时 ${st.took}s`, 2400);
-      load(state.date);
+      // 抓完要跟到新的一天：以前传的是 state.date（旧日期），所以抓完还停在昨天，
+      // 必须手点日期。传空 = 让后端挑最新非归档日。
+      load("");
       refreshLedgerToday();
+      if (state.view === "papers") loadPapers(true);   // 论文页也跟着换新
     } else if (Date.now() - started > 900000) {
       clearInterval(timer);
       btn.disabled = false;
@@ -1283,7 +1286,14 @@ document.querySelectorAll(".tab").forEach((t) => {
       state.starClusters = r.clusters || [];
       state.stars = new Set(r.cids || []);
     }
-    if (state.view === "papers") { await loadPapers(false); return; }
+    if (state.view === "papers") {
+      // 列表缓存 3 小时，但切过来时超过 10 分钟就重拉一次：
+      // 不然「点论文」看到的是旧列表，跟新闻那边「抓完不跳新日期」是同一类毛病。
+      const at = (state.papers && state.papers.at) || 0;
+      const stale = (Date.now() / 1000 - at) > 600;
+      await loadPapers(stale);
+      return;
+    }
     renderList();
   };
 });
