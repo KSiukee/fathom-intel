@@ -1159,6 +1159,19 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self.send_json({"ok": False, "error": str(exc)}, 400)
             return
+        if parsed.path == "/api/papers/related":
+            import papers as _papers
+            pid = urllib.parse.parse_qs(parsed.query).get("id", [""])[0]
+            try:
+                self.send_json(_papers.related(pid) if pid
+                               else {"ok": False, "error": "缺 id"})
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 400)
+            return
+        if parsed.path == "/api/papers/brief/status":
+            import papers as _papers
+            self.send_json(_papers.brief_status())
+            return
         if parsed.path == "/api/papers/progress":
             import papers as _papers
             self.send_json(_papers.progress())
@@ -1522,6 +1535,19 @@ class Handler(BaseHTTPRequestHandler):
                 ids = []
             self.send_json(_papers.translate_abstracts([str(x) for x in ids][:60],
                                                        load_config()))
+            return
+        if self.path == "/api/papers/brief":
+            import papers as _papers
+            try:
+                payload = json.loads(self._body().decode("utf-8") or "{}")
+            except ValueError:
+                payload = {}
+            pid = str(payload.get("id") or "")
+            try:
+                self.send_json(_papers.start_brief(pid, load_config()) if pid
+                               else {"ok": False, "error": "缺 id"})
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 400)
             return
         if self.path == "/api/papers/star":
             import papers as _papers

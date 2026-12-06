@@ -764,4 +764,27 @@ ck("本地 base 会起预热线程", _ok is True)
 ck("连不上时 wait 有界返回（不是无限等）", _it2.wait_warm(3) in (True, False))
 _it2._WARM["thread"] = None      # 清掉，别影响后续用例
 
+# ── 论文：相关检索的词、简报输入拼装、简报解析
+_t = _pp._title_terms("The Linear? Representation? Hypothesis? and its Geometry")
+ck("标题词去掉停用词", "the" not in _t and "and" not in _t, _t)
+ck("标题词按出现顺序去重", _t[0] == "linear" and len(_t) == len(set(_t)), _t)
+ck("标题词有上限", len(_pp._title_terms("a b c d e f g h i j k l m n o p", limit=3)) <= 3)
+
+_paper = {"abstract": "Abstract: we study X.", "paras": ["intro one", "intro two"] + ["body"] * 20 + ["Conclusion: we did X and got 5.8x."]}
+_in = _pp._brief_input(_paper, cap=500)
+ck("简报输入含摘要", "we study X" in _in)
+ck("简报输入含结论", "Conclusion" in _in)
+ck("简报输入有长度上限", len(_pp._brief_input(_paper, cap=120)) <= 120, len(_pp._brief_input(_paper, cap=120)))
+
+_parsed = _pp._parse_brief("【一句话结论】做了 X。\n【方法】用 Y。\n【关键结果】- 5.8x\n【局限】样本少")
+ck("简报四段都解出来", all(_parsed[k] for k in ("tldr", "method", "results", "limits")), _parsed)
+_parsed2 = _pp._parse_brief("乱七八糟没有标记的一段话")
+ck("没标记时留原文", _parsed2["raw"].startswith("乱七八糟") and not _parsed2["tldr"], _parsed2)
+
+# ── 守卫：JS 函数重名（renderBrief 被覆盖过一次，新闻深挖直接报错）
+_js = "\n".join(_re2.findall(r"(?s)<script[^>]*>(.*?)</script>", _html))
+_fns = _re2.findall(r"^\s*function\s+([A-Za-z_$][\w$]*)\s*\(", _js, _re2.M)
+_dup = sorted({n for n in _fns if _fns.count(n) > 1})
+ck("前端没有重名函数", not _dup, _dup)
+
 main()

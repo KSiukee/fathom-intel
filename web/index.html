@@ -346,6 +346,15 @@ body.compact .card .links .deepen{margin-left:0}
 .paperhead .btn{padding:2px 8px;font-size:11.5px}
 .links .pstar{background:transparent;border:0;color:var(--accent);font-size:15px;cursor:pointer;padding:0 3px;line-height:1}
 .links .pstar:hover{transform:scale(1.15)}
+
+/* 论文简报 / 相关论文 */
+.paperbar{flex-wrap:wrap}
+h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
+.bt{font-size:14.5px;line-height:1.9;color:var(--ink);white-space:pre-wrap}
+.relrow{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line)}
+.relscore{flex:0 0 34px;color:var(--weak);font-size:11px;padding-top:3px}
+.relmain{flex:1;min-width:0}
+.reltitle{font-size:13.5px;line-height:1.5;margin-bottom:2px}
 </style>
 </head>
 <body>
@@ -665,7 +674,8 @@ const $ = (s) => document.querySelector(s);
 const state = { data: null, date: "", filter: "", view: "today", stars: new Set(), starClusters: [], sort: localStorage.getItem("intel-sort") || "score",
   sel: -1, selSrc: new Set(), selKw: new Set(), health: null,
   papers: null, paper: null, paperView: "both", paperTimer: null,
-  papersAll: false, paperStarOnly: false, paperShowEn: new Set(), paperAuto: true };
+  papersAll: false, paperStarOnly: false, paperShowEn: new Set(), paperAuto: true,
+  briefTimer: null };
 const tierName = {1: "一手", 2: "媒体", 3: "社区"};
 
 function toast(msg, ms = 3200) {
@@ -1021,12 +1031,17 @@ function renderPaper() {
       <button class="btn ${state.paperView === "orig" ? "primary" : ""}" data-pv="orig">原文</button>
       <button class="btn ${state.paperView === "both" ? "primary" : ""}" data-pv="both">对照</button>
       <button class="btn ${state.paperView === "zh" ? "primary" : ""}" data-pv="zh">译文</button>
+      <button class="btn ${state.paperView === "brief" ? "primary" : ""}" data-pv="brief">简报</button>
+      <button class="btn ${state.paperView === "related" ? "primary" : ""}" data-pv="related">相关论文</button>
       <span class="spacer"></span>
       <span class="fhint" id="paperProg" style="margin:0">${d.has_html ? "" : "只有摘要（这篇没有 HTML 全文）"}${
         nZh ? ` · 已译 ${nZh}/${(d.paras || []).length} 段` : ""}</span>
       <button class="btn" id="paperFull" ${d.has_html ? "" : "disabled"}
         title="翻全文按 token 计费，实测一篇约 4~5 分">译全文 ${est.full}</button>
     </div>`;
+  if (state.paperView === "brief") { renderPaperBrief(); return; }
+  if (state.paperView === "related") { renderRelated(); return; }
+
   const rows = d.has_html && (d.paras || []).length
     ? d.paras.map((p, i) => {
         const t = zh[String(i)];
@@ -1045,6 +1060,99 @@ function renderPaper() {
   });
   const full = $("#paperFull");
   if (full) full.onclick = () => startPaperFull(d.id);
+}
+
+// ── 论文简报（本地模型生成，30~60 秒）──────────────────────
+function renderPaperBrief() {
+  const d = state.paper || {};
+  const body = $("#drawerBody");
+  const b = d.brief;
+  const head = `<div class="paperbar">
+      <button class="btn" data-pv="orig">原文</button>
+      <button class="btn primary" data-pv="brief">简报</button>
+      <button class="btn" data-pv="related">相关论文</button>
+      <span class="spacer"></span>
+      <span class="fhint" id="briefProg" style="margin:0">${
+        b ? `生成于 ${esc(b.at || "")} · ${esc(b.model || "")}` : ""}</span>
+      <button class="btn" id="paperBrief">${b ? "重新生成" : "生成简报"}</button>
+    </div>`;
+  if (!b) {
+    body.innerHTML = head + `<div class="muted">还没生成。简报只需要摘要+开头+结论，
+      本地模型约 30~60 秒、不花钱。</div>`;
+  } else {
+    const sec = (t, v) => v ? `<h4 class="bs">${t}</h4><div class="bt">${esc(v)}</div>` : "";
+    body.innerHTML = head + sec("一句话结论", b.tldr) + sec("方法", b.method)
+      + sec("关键结果", b.results) + sec("局限", b.limits)
+      + (b.raw ? `<div class="bt">${esc(b.raw)}</div>` : "");
+  }
+  body.querySelectorAll("[data-pv]").forEach((x) => {
+    x.onclick = () => { state.paperView = x.dataset.pv; renderPaper(); };
+  });
+  const btn = $("#paperBrief");
+  if (btn) btn.onclick = () => startBrief(d.id);
+}
+
+async function startBrief(pid) {
+  const btn = $("#paperBrief");
+  if (btn) { btn.disabled = true; btn.textContent = "生成中…"; }
+  const r = await (await fetch("/api/papers/brief", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: pid }) })).json();
+  if (!r.ok) { toast("启动失败：" + (r.error || ""), 4000); if (btn) { btn.disabled = false; btn.textContent = "生成简报"; } return; }
+  clearInterval(state.briefTimer);
+  state.briefTimer = setInterval(async () => {
+    let st;
+    try { st = await (await fetch("/api/papers/brief/status")).json(); } catch (e) { return; }
+    const p = $("#briefProg");
+    if (p) p.textContent = `${st.msg || "生成中"} · ${st.secs || 0}s`;
+    if (!st.running) {
+      clearInterval(state.briefTimer);
+      const d = await (await fetch("/api/papers/detail?id=" + encodeURIComponent(pid))).json();
+      if (d.ok) { state.paper = d; }
+      state.paperView = "brief";
+      renderPaper();
+      if (st.error) toast("简报失败：" + st.error, 4000);
+      else toast("简报生成完成", 2400);
+    }
+  }, 1500);
+}
+
+// ── 相关论文（纯 arXiv 检索，不花 token）────────────────────
+async function renderRelated() {
+  const d = state.paper || {};
+  const body = $("#drawerBody");
+  const head = `<div class="paperbar">
+      <button class="btn" data-pv="orig">原文</button>
+      <button class="btn" data-pv="brief">简报</button>
+      <button class="btn primary" data-pv="related">相关论文</button>
+      <span class="spacer"></span><span class="fhint" id="relProg" style="margin:0">检索中…</span>
+    </div>`;
+  body.innerHTML = head + `<div id="relBox" class="muted"><span class="spin"></span> 查 arXiv…</div>`;
+  body.querySelectorAll("[data-pv]").forEach((x) => {
+    x.onclick = () => { state.paperView = x.dataset.pv; renderPaper(); };
+  });
+  let r;
+  try { r = await (await fetch("/api/papers/related?id=" + encodeURIComponent(d.id))).json(); }
+  catch (e) { r = { ok: false, error: String(e) }; }
+  const box = $("#relBox");
+  if (!box) return;
+  const pr = $("#relProg");
+  if (!r.ok) { box.innerHTML = `取不到：${esc(r.error || "")}`; if (pr) pr.textContent = ""; return; }
+  const items = r.items || [];
+  if (pr) pr.textContent = `${items.length} 篇 · 检索词：${(r.terms || []).join(" ")}`;
+  box.className = "";
+  box.innerHTML = items.map((it) => `
+    <div class="relrow" data-id="${esc(it.id)}">
+      <div class="relscore">${it.match != null ? it.match + "%" : ""}</div>
+      <div class="relmain">
+        <div class="reltitle">${esc(it.title)}</div>
+        <div class="fhint" style="margin:0">${esc((it.cats || [])[0] || "")} · ${esc(it.published || "")}</div>
+      </div>
+      <button class="btn relopen" data-id="${esc(it.id)}">读</button>
+    </div>`).join("") || `<div class="muted">没找到相近的</div>`;
+  box.querySelectorAll(".relopen").forEach((b) => {
+    b.onclick = () => openPaper(b.dataset.id);
+  });
 }
 
 async function startPaperFull(pid) {
@@ -2476,6 +2584,12 @@ load(_wantDay).then(() => {
   lastStamp = (state.data.last_run || {}).finished_at || "";
   const q = new URLSearchParams(location.search);
   if (q.get("deepen")) openDeepen(q.get("deepen"), "");
+  if (q.get("paper")) {
+    openPaper(q.get("paper")).then(() => {
+      const pv = q.get("pview");
+      if (pv) { state.paperView = pv; renderPaper(); }
+    });
+  }
   if (q.get("read")) {
     const want = q.get("read");
     const hit = document.querySelector(`#list .card .read[data-url="${CSS.escape(want)}"]`);

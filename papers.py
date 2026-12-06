@@ -249,6 +249,80 @@ def save_paper(pid: str, data: dict) -> None:
         pass
 
 
+def _title_terms(title: str, limit: int = 6) -> list[str]:
+    """标题里的实词，用来拼 arXiv 的检索式。"""
+    STOP = {"the", "and", "for", "with", "from", "that", "this", "into", "via", "are",
+            "not", "but", "its", "our", "you", "all", "can", "how", "why", "what",
+            "toward", "towards", "using", "based", "under", "over", "when", "which"}
+    words = re.findall(r"[A-Za-z][A-Za-z\-]{3,}", title or "")
+    out = []
+    for w in words:
+        wl = w.lower()
+        if wl in STOP or wl in out:
+            continue
+        out.append(wl)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def related(pid: str, cfg: dict | None = None, limit: int = 6) -> dict:
+    """找相关论文：arXiv 自己的检索接口，纯 API、不花 token。
+
+    检索式用标题里的实词做 AND，排序按相关度；排除自己。
+    """
+    pid = _safe_id(pid)
+    cache_path = _dir() / f"{pid}.related.json"
+    cached = _read_json(cache_path, {})
+    if cached.get("items") and (time.time() - float(cached.get("at") or 0) < 7 * 86400):
+        return {"ok": True, "cached": True, **cached}
+    item = _item_of(pid)
+    title = (item.get("title") or "").strip()
+    if not title:
+        paper = load_paper(pid) or detail(pid)
+        title = (paper.get("title") or "").strip()
+    terms = _title_terms(title)
+    if not terms:
+        return {"ok": False, "error": "这篇没有标题，没法找相关"}
+    # 检索式：标题词 OR（短语检索太严，只能命中自己；AND 太宽，混进大量无关老论文）
+    q = " OR ".join(f"ti:{t}" for t in terms)
+    url = (f"{API}?search_query={urllib.parse.quote(q)}"
+           f"&sortBy=relevance&sortOrder=descending&max_results=25")
+    try:
+        rows = _parse_feed(_get(url, timeout=30))
+    except Exception as exc:  # noqa: BLE001
+        if cached.get("items"):
+            return {"ok": True, "cached": True, "stale": True, **cached,
+                    "error": f"{type(exc).__name__}：拉取失败，显示上次的"}
+        return {"ok": False, "error": f"{type(exc).__name__}：arXiv 检索失败"}
+
+    base = pid.split("v")[0]
+    mine = set(_title_terms(title, limit=20)) | set(_title_terms(
+        (item.get("abstract") or ""), limit=40))
+    year_now = int(time.strftime("%Y"))
+
+    def score(r: dict) -> tuple:
+        words = set(_title_terms(r.get("title") or "", limit=20)) | set(
+            _title_terms(r.get("abstract") or "", limit=40))
+        overlap = len(mine & words) / max(1, len(mine) or 1)
+        try:
+            year = int((r.get("published") or "9999")[:4])
+        except ValueError:
+            year = 9999
+        return (round(overlap, 3), -abs(year_now - year))
+
+    cand = [r for r in rows if not str(r.get("id", "")).startswith(base)]
+    # 近 4 年优先：读论文的人要的是「最近谁在做」，不是 2018 年的老文
+    recent = [r for r in cand if (r.get("published") or "") >= f"{year_now - 4}-01-01"]
+    pool = recent if len(recent) >= 3 else cand
+    items = sorted(pool, key=score, reverse=True)[:limit]
+    for r in items:
+        r["match"] = round(score(r)[0] * 100)
+    blob = {"at": time.time(), "terms": terms, "items": items}
+    _write_json(cache_path, blob)
+    return {"ok": True, "cached": False, **blob}
+
+
 def detail(pid: str) -> dict:
     """取正文：优先 HTML 版全文；没有就退回摘要。结果落盘。"""
     pid = _safe_id(pid)
@@ -508,6 +582,131 @@ def translate_abstracts(ids: list[str], cfg: dict) -> dict:
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(one, todo))
     return {"ok": True, "zh": abs_cache(), "translated": len(got), "failed": failed}
+
+
+BRIEF = {"id": "", "running": False, "started": 0.0, "msg": "", "error": ""}
+
+
+def _brief_input(paper: dict, cap: int = 8000) -> str:
+    """拼简报输入：摘要 + Intro 前两段 + 结论段。
+
+    不用全文（16k token 太贵、也太慢）；论文的主要结论摘要里就有，
+    方法细节靠 Intro，局限/总结靠 Conclusion。
+    """
+    paras = paper.get("paras") or []
+    picked: list[str] = []
+    abstract = (paper.get("abstract") or "").strip()
+    if abstract:
+        picked.append(abstract if abstract.lower().startswith("abstract") else "Abstract: " + abstract)
+    body = [x for x in paras if (x or "").strip()]
+    # Intro：摘要之后的前两段
+    if body:
+        picked.extend(body[:2])
+    # 结论：找 Conclusion/Discussion 段落，找不到就取最后两段
+    tail = []
+    for i, x in enumerate(body):
+        if re.match(r"^\W*(Conclusion|Conclusions|Discussion|Summary)\b", x, re.I):
+            tail = body[i:i + 2]
+            break
+    if not tail and len(body) >= 3:
+        tail = body[-2:]
+    for t in tail:
+        if t not in picked:
+            picked.append(t)
+    text = "\n\n".join(picked)
+    return text[:cap]
+
+
+def _brief_prompt(text: str) -> str:
+    return (
+        text
+        + "\n\n上面是一篇论文的摘要、开头与结论。请用简体中文写一份给工程师看的简报，"
+          "严格按下面四段输出，每段以方括号标题开头，不要加别的解释：\n"
+          "【一句话结论】读完这句就知道这篇做了什么、结果如何\n"
+          "【方法】两三句，说清核心做法\n"
+          "【关键结果】列出 2~4 条带数字的结果（数字必须来自原文，没有就写“原文未给”）\n"
+          "【局限】作者承认的或明显存在的局限，一到两句"
+    )
+
+
+def _parse_brief(raw: str) -> dict:
+    """把【标题】分段解成 dict；解不出来就整段留着。"""
+    out = {"tldr": "", "method": "", "results": "", "limits": "", "raw": ""}
+    txt = (raw or "").strip()
+    if not txt:
+        return out
+    marks = {"一句话结论": "tldr", "方法": "method", "关键结果": "results", "局限": "limits"}
+    pat = re.compile(r"[【\[]\s*(一句话结论|方法|关键结果|局限)\s*[】\]]")
+    parts = pat.split(txt)
+    if len(parts) < 3:
+        out["raw"] = txt
+        return out
+    for i in range(1, len(parts) - 1, 2):
+        key = marks.get(parts[i].strip())
+        if key:
+            out[key] = parts[i + 1].strip()
+    if not any(out[k] for k in ("tldr", "method", "results", "limits")):
+        out["raw"] = txt
+    return out
+
+
+def brief(pid: str, cfg: dict) -> dict:
+    """生成论文简报（同步）。已生成过直接回缓存。"""
+    pid = _safe_id(pid)
+    paper = load_paper(pid) or detail(pid)
+    if not paper.get("ok", True):
+        return paper
+    if paper.get("brief"):
+        return {"ok": True, "cached": True, "brief": paper["brief"]}
+    text = _brief_input(paper)
+    if len(text) < 200:
+        return {"ok": False, "error": "正文太少，生成不了简报"}
+    import intel
+    tr = intel.llm_endpoint(cfg, "translate")
+    extra = {"reasoning_effort": "low"} if intel._local_url(tr.get("base_url") or "") else None
+    raw = intel._post_chat([{"role": "user", "content": _brief_prompt(text)}], tr,
+                           temperature=0.3, max_tokens=1200, timeout=600,
+                           kind="paper-brief", extra=extra)
+    if not raw:
+        with _LOCK:
+            BRIEF.update(running=False, error="模型没有返回内容")
+        return {"ok": False, "error": "模型没有返回内容"}
+    parsed = _parse_brief(raw)
+    parsed["at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    parsed["model"] = tr.get("model") or ""
+    paper["brief"] = parsed
+    save_paper(pid, paper)
+    return {"ok": True, "cached": False, "brief": parsed}
+
+
+def start_brief(pid: str, cfg: dict) -> dict:
+    """起线程生成简报；同一时刻只跑一篇。"""
+    with _LOCK:
+        if BRIEF["running"]:
+            return {"ok": False, "error": f"正在生成 {BRIEF['id']} 的简报，等它完成"}
+        BRIEF.update(id=pid, running=True, started=time.time(), msg="读取论文", error="")
+
+    def run() -> None:
+        try:
+            with _LOCK:
+                BRIEF["msg"] = "模型生成中"
+            r = brief(pid, cfg)
+            with _LOCK:
+                BRIEF.update(running=False, msg="完成" if r.get("ok") else "失败",
+                             error="" if r.get("ok") else str(r.get("error") or ""))
+        except Exception as exc:  # noqa: BLE001
+            with _LOCK:
+                BRIEF.update(running=False, error=f"{type(exc).__name__}：{exc}")
+
+    threading.Thread(target=run, daemon=True).start()
+    return {"ok": True, "started": True, "id": pid}
+
+
+def brief_status() -> dict:
+    with _LOCK:
+        st = dict(BRIEF)
+    st["secs"] = round(time.time() - st["started"]) if st.get("running") and st.get("started") else 0
+    return st
 
 
 def progress() -> dict:
