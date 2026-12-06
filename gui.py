@@ -1171,11 +1171,17 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self.send_json({"ok": False, "error": str(exc)}, 400)
             return
+        if parsed.path == "/api/papers/oa":
+            import papers as _papers
+            doi = urllib.parse.parse_qs(parsed.query).get("doi", [""])[0]
+            self.send_json(_papers.free_copy(doi, load_config()) if doi
+                           else {"ok": False, "error": "缺 doi"})
+            return
         if parsed.path == "/api/papers/related":
             import papers as _papers
             pid = urllib.parse.parse_qs(parsed.query).get("id", [""])[0]
             try:
-                self.send_json(_papers.related(pid) if pid
+                self.send_json(_papers.related(pid, load_config()) if pid
                                else {"ok": False, "error": "缺 id"})
             except ValueError as exc:
                 self.send_json({"ok": False, "error": str(exc)}, 400)

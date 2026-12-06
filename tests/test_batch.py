@@ -825,4 +825,20 @@ try:
 finally:
     _it2.llm_text = _orig_text
 
+# ── OpenAlex / Unpaywall：倒排摘要、标题规范化、arXiv DOI 快路
+import openalex as _oa
+_inv = {"attention": [0], "is": [1], "all": [2], "you": [3], "need": [4]}
+ck("倒排摘要拼回原句", _oa.abstract_of({"abstract_inverted_index": _inv})
+   == "attention is all you need", _oa.abstract_of({"abstract_inverted_index": _inv}))
+ck("倒排摘要缺失返回空", _oa.abstract_of({}) == "")
+ck("标题规范化去掉标点", _oa._norm_title("Linear? Representation? Hypothesis!") == "linear representation hypothesis")
+ck("arXiv 的 DOI 直接给 arXiv 链接",
+   _oa.free_copy("10.48550/arXiv.2612.06321").get("url") == "https://arxiv.org/abs/2612.06321")
+ck("缺 DOI 报错", _oa.free_copy("").get("ok") is False)
+ck("DOI 前缀会被剥掉", _oa.free_copy("https://doi.org/10.48550/arXiv.2601.00001")["doi"].startswith("10.48550"))
+_oa.set_mail("a@b.co")
+ck("邮箱校验：不合法不覆盖", _oa.MAIL == "a@b.co", _oa.MAIL)
+_oa.set_mail("bad")
+ck("邮箱校验：没 @ 不改", _oa.MAIL == "a@b.co", _oa.MAIL)
+
 main()

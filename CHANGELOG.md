@@ -1,5 +1,57 @@
 # 更新日志
 
+## 0.36.0 — 2026-12-06
+
+论文栏接上**开放学术数据源**：相关论文换 OpenAlex 口径，新增「找免费全文」。
+
+### 先实测哪些源真能用（这台机器）
+
+| 源 | 结果 |
+|---|---|
+| arXiv API | ✅ 0.5s |
+| **OpenAlex** | ✅ 1.3s |
+| **Unpaywall** | ✅ 1.0s（邮箱不能用 example.com，会被 422 拒） |
+| Crossref | ✅ 1.8s（要 `mailto`） |
+| Europe PMC / OpenReview / ACL Anthology | ✅ |
+| Semantic Scholar | ❌ 429（不给 key 就限流） |
+
+Elsevier / Springer / ResearchGate 是 Cloudflare + 条款禁止，Sci-Hub 是盗版 —— 都不碰。
+
+### A. 相关论文 v2（OpenAlex）
+
+原来只用 arXiv 标题词 `ti: OR`，只能找到"标题里有一样的词"的论文。
+
+现在按可信度四级取：
+```
+① related_works（引文耦合）→ 最相近
+② cited_by（谁引用了它）→ 领域前沿
+③ 同主题检索（标题+概念重合+近期优先）→ 新论文只能靠这个
+④ 它引用的基础工作（要求概念重合≥2）→ 补数用
+```
+
+踩到的坑：新论文（被引 0）既没 `related_works` 也没人引用，第一版直接列出了
+它的参考文献 —— 结果全是 **Matplotlib、PPO、KITTI** 这种工具与经典，没用。
+所以加了 ③，并且 ④ 要求概念重合，老论文只在概念够多时才算相关。
+
+去重：同一工作的多个版本（AIRv 1 / AIRv 2）按规范化标题只留一条。
+
+### B. 找免费全文（Unpaywall）
+
+每条相关论文右侧：
+- 有合法 OA 地址 → 「免费版」直接打开
+- 只有 DOI → 「查免费版」现场问 Unpaywall
+- arXiv 的 DOI（`10.48550/arxiv.xxx`）→ 不查，直接给 arXiv 链接
+
+实测：
+```
+10.1038/nature12373      → repository  https://pmc.ncbi.nlm.nih.gov/articles/PMC4221854/
+10.1016/j.cell.2020...   → publisher   https://www.cell.com/article/.../pdf
+10.48550/arXiv.2612.06321 → arxiv      https://arxiv.org/abs/2612.06321
+```
+
+礼貌池邮箱默认 `fathom.brief@gmail.com`，可用 `config.papers.mailto` 改成自己的。
+
+
 ## 0.35.0 — 2026-12-06
 
 深挖改成**本地模型**写简报（搜索仍走在线）。

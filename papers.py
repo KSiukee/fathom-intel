@@ -267,6 +267,49 @@ def _title_terms(title: str, limit: int = 6) -> list[str]:
 
 
 def related(pid: str, cfg: dict | None = None, limit: int = 6) -> dict:
+    """找相关论文：优先 OpenAlex（有引用关系），失败退回 arXiv 标题检索。"""
+    pid = _safe_id(pid)
+    cache_path = _dir() / f"{pid}.related.json"
+    cached = _read_json(cache_path, {})
+    if cached.get("items") and (time.time() - float(cached.get("at") or 0) < 7 * 86400):
+        return {"ok": True, "cached": True, **cached}
+    item = _item_of(pid)
+    title = (item.get("title") or "").strip()
+    res = {}
+    if title:
+        try:
+            import openalex
+            if cfg:
+                openalex.set_mail(((cfg.get("papers") or {}).get("mailto") or ""))
+            res = openalex.related(title, limit=limit)
+        except Exception as exc:  # noqa: BLE001
+            log_quiet(f"[papers] openalex 失败 {type(exc).__name__}，退回 arXiv")
+            res = {}
+    if not (res.get("ok") and res.get("items")):
+        res = _related_arxiv(pid, limit)
+        res["fallback"] = "arxiv"
+    if res.get("ok"):
+        blob = {"at": time.time(), "src": res.get("src") or "arxiv",
+                "items": res.get("items") or [], "matched": res.get("matched") or {}}
+        if res.get("terms"):
+            blob["terms"] = res["terms"]
+        _write_json(cache_path, blob)
+        return {"ok": True, "cached": False, **blob}
+    if cached.get("items"):
+        return {"ok": True, "cached": True, "stale": True, **cached,
+                "error": "这次没取到，显示上次的"}
+    return res
+
+
+def log_quiet(msg: str) -> None:
+    try:
+        import intel
+        intel.log(msg)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _related_arxiv(pid: str, limit: int = 6) -> dict:
     """找相关论文：arXiv 自己的检索接口，纯 API、不花 token。
 
     检索式用标题里的实词做 AND，排序按相关度；排除自己。
@@ -321,6 +364,17 @@ def related(pid: str, cfg: dict | None = None, limit: int = 6) -> dict:
     blob = {"at": time.time(), "terms": terms, "items": items}
     _write_json(cache_path, blob)
     return {"ok": True, "cached": False, **blob}
+
+
+def free_copy(doi: str, cfg: dict | None = None) -> dict:
+    """查这篇有没有合法的免费全文（Unpaywall）。"""
+    try:
+        import openalex
+        if cfg:
+            openalex.set_mail(((cfg.get("papers") or {}).get("mailto") or ""))
+        return openalex.free_copy(doi)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(exc).__name__}：{exc}"}
 
 
 def detail(pid: str) -> dict:

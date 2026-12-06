@@ -355,6 +355,9 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
 .relscore{flex:0 0 34px;color:var(--weak);font-size:11px;padding-top:3px}
 .relmain{flex:1;min-width:0}
 .reltitle{font-size:13.5px;line-height:1.5;margin-bottom:2px}
+
+.relacts{display:flex;gap:6px;align-items:center}
+.relacts .btn{min-width:auto;padding:4px 10px;font-size:12px}
 </style>
 </head>
 <body>
@@ -1142,19 +1145,53 @@ async function renderRelated() {
   const pr = $("#relProg");
   if (!r.ok) { box.innerHTML = `取不到：${esc(r.error || "")}`; if (pr) pr.textContent = ""; return; }
   const items = r.items || [];
-  if (pr) pr.textContent = `${items.length} 篇 · 检索词：${(r.terms || []).join(" ")}`;
+  const m = r.matched || {};
+  if (pr) {
+    pr.textContent = r.src === "openalex"
+      ? `${items.length} 篇 · OpenAlex${m.cited_by ? ` · 本文被引 ${m.cited_by}` : ""}`
+      : `${items.length} 篇 · 检索词：${(r.terms || []).join(" ")}`;
+  }
   box.className = "";
-  box.innerHTML = items.map((it) => `
-    <div class="relrow" data-id="${esc(it.id)}">
-      <div class="relscore">${it.match != null ? it.match + "%" : ""}</div>
+  box.innerHTML = items.map((it) => {
+    const isArx = !!it.arxiv || /arxiv\.org/.test(it.id || "");
+    const meta = [it.venue || "", it.published || "",
+                  it.cited_by ? `被引 ${it.cited_by}` : "",
+                  it.why || ""].filter(Boolean).map(esc).join(" · ");
+    const tail = isArx
+      ? `<button class="btn relopen" data-arx="${esc(it.arxiv || (it.id || "").split("/abs/")[1] || "")}">读</button>`
+      : (it.oa_url
+          ? `<a class="btn" href="${esc(safeHref(it.oa_url))}" target="_blank" rel="noopener">免费版</a>`
+          : (it.doi ? `<button class="btn reloa" data-doi="${esc(it.doi)}">查免费版</button>` : ""))
+        + (it.url ? `<a class="btn" href="${esc(safeHref(it.url))}" target="_blank" rel="noopener">打开</a>` : "");
+    return `
+    <div class="relrow">
+      <div class="relscore">${it.oa ? "OA" : ""}</div>
       <div class="relmain">
         <div class="reltitle">${esc(it.title)}</div>
-        <div class="fhint" style="margin:0">${esc((it.cats || [])[0] || "")} · ${esc(it.published || "")}</div>
+        <div class="fhint" style="margin:0">${meta}</div>
       </div>
-      <button class="btn relopen" data-id="${esc(it.id)}">读</button>
-    </div>`).join("") || `<div class="muted">没找到相近的</div>`;
+      <div class="relacts">${tail}</div>
+    </div>`;
+  }).join("") || `<div class="muted">没找到相近的</div>`;
   box.querySelectorAll(".relopen").forEach((b) => {
-    b.onclick = () => openPaper(b.dataset.id);
+    b.onclick = () => { const id = b.dataset.arx; if (id) openPaper(id); };
+  });
+  box.querySelectorAll(".reloa").forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true; b.textContent = "查…";
+      let o;
+      try { o = await (await fetch("/api/papers/oa?doi=" + encodeURIComponent(b.dataset.doi))).json(); }
+      catch (e) { o = { ok: false, error: String(e) }; }
+      b.disabled = false;
+      if (!o.ok) { b.textContent = "查免费版"; toast("查不到：" + (o.error || ""), 3600); return; }
+      if (o.is_oa && (o.pdf || o.url)) {
+        b.outerHTML = `<a class="btn" href="${esc(safeHref(o.pdf || o.url))}" target="_blank" rel="noopener">免费版</a>`;
+        toast("找到合法免费版（" + (o.host || "open") + "）", 3000);
+      } else {
+        b.textContent = "无免费版";
+        toast("这篇没有合法免费版", 3000);
+      }
+    };
   });
 }
 
