@@ -425,6 +425,7 @@ body.compact .card .links .deepen{margin-left:0}
           <button class="set-nav-i" data-sec="archive">归档</button>
           <button class="set-nav-i" data-sec="look">外观</button>
           <button class="set-nav-i" data-sec="src">信源</button>
+          <button class="set-nav-i" data-sec="papers">论文</button>
           <button class="set-nav-i" data-sec="about">关于</button>
         </div>
         <div class="set-pane" id="setPane">
@@ -555,6 +556,17 @@ body.compact .card .links .deepen{margin-left:0}
             <div class="fhint" style="margin-top:6px">信源单独保存，跟下面那颗「保存」互不影响。</div>
           </div>
 
+          <div class="set-sec" data-sec="papers">
+            <div class="fgrp">论文（arXiv）</div>
+            <label class="fcheck" title="关掉后点「论文」只显示英文摘要，不会自动花钱翻译">
+              <input type="checkbox" id="paperAutoTl"> 自动翻译摘要（每篇约 0.1 分，已翻过的不重复收）</label>
+            <div class="frow"><span class="flab">分类</span>
+              <span class="fctl"><input id="paperCats" placeholder="cs.AI, cs.CL, cs.LG"></span></div>
+            <div class="frow"><span class="flab">每次拉几篇</span>
+              <span class="fctl"><input id="paperMax" type="number" min="5" max="60" value="25"></span></div>
+            <div class="fhint">论文不跟日常抓取走；只有点「论文」标签时才拉。</div>
+          </div>
+
           <div class="set-sec" data-sec="about">
             <div class="fgrp">关于</div>
             <div id="aboutBox" class="fhint" style="margin:0">读取中…</div>
@@ -653,7 +665,7 @@ const $ = (s) => document.querySelector(s);
 const state = { data: null, date: "", filter: "", view: "today", stars: new Set(), starClusters: [], sort: localStorage.getItem("intel-sort") || "score",
   sel: -1, selSrc: new Set(), selKw: new Set(), health: null,
   papers: null, paper: null, paperView: "both", paperTimer: null,
-  papersAll: false, paperStarOnly: false };
+  papersAll: false, paperStarOnly: false, paperShowEn: new Set(), paperAuto: true };
 const tierName = {1: "一手", 2: "媒体", 3: "社区"};
 
 function toast(msg, ms = 3200) {
@@ -866,6 +878,7 @@ async function loadPapers(force) {
     r = { ok: false, items: [], error: String(e) };
   }
   state.papers = r;
+  if (r && r.auto !== null && r.auto !== undefined) state.paperAuto = !!r.auto;
   renderPapers();
 }
 
@@ -903,13 +916,13 @@ function renderPapers() {
         <span class="chip date">${esc(when)}</span>
         ${who ? `<span class="chip">${esc(who)}${(it.authors || []).length > 1 ? " 等" : ""}</span>` : ""}
       </div>
-      <div class="sum">${esc(it.abstract)}</div>
+      <div class="sum" data-pid="${esc(it.id)}">${esc(pickAbstract(it))}</div>
       <div class="links">
         <button class="pstar" data-pid="${esc(it.id)}" data-title="${esc(it.title)}"
           title="${it.starred ? "取消星标" : "加星标（收藏）"}">${it.starred ? "★" : "☆"}</button>
         <button class="paper-read" data-pid="${esc(it.id)}">读</button>
-        <button class="paper-abs" data-pid="${esc(it.id)}" title="只翻标题+摘要，约 0.1 分">译摘要</button>
-        <span class="pzh" data-pid="${esc(it.id)}"></span>
+        <button class="paper-abs" data-pid="${esc(it.id)}" data-zh="${it.zh ? 1 : 0}"
+          title="约 0.1 分">${it.zh ? (state.paperShowEn.has(it.id) ? "显示译文" : "显示原文") : "译摘要"}</button>
       </div>
     </article>`;
   }).join("") : `<div class="empty">${state.paperStarOnly ? "还没有星标论文" : "今天没有新论文"}</div>`);
@@ -919,14 +932,54 @@ function renderPapers() {
   if (pa) pa.onclick = () => { state.papersAll = !state.papersAll; loadPapers(false); };
   const pf = $("#paperForce");
   if (pf) pf.onclick = () => loadPapers(true);
+  autoTranslateAbstracts(shown);       // 设置里可关（papers.auto_abstract）
+}
+
+function pickAbstract(it) {
+  if (it.zh && !state.paperShowEn.has(it.id)) return it.zh;
+  return it.abstract || "";
+}
+
+let paperAutoBusy = false;
+async function autoTranslateAbstracts(items) {
+  if (!state.paperAuto || paperAutoBusy) return;
+  const todo = items.filter((x) => !x.zh).map((x) => x.id);
+  if (!todo.length) return;
+  paperAutoBusy = true;
+  const head = document.querySelector(".paperhead span");
+  const setHead = (t) => { if (head) head.textContent = t; };
+  const done = [];
+  try {
+    for (let i = 0; i < todo.length; i += 8) {
+      const chunk = todo.slice(i, i + 8);
+      setHead(`正在翻译摘要 ${Math.min(i + 8, todo.length)}/${todo.length}…`);
+      const r = await (await fetch("/api/papers/abstracts", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: chunk }) })).json();
+      if (r.ok && r.zh) {
+        items.forEach((it) => { if (r.zh[it.id]) it.zh = r.zh[it.id]; });
+        done.push(...chunk);
+      }
+    }
+  } catch (e) { /* 自动翻译失败不影响看列表 */ }
+  paperAutoBusy = false;
+  renderPapers();
 }
 
 async function translateAbstract(btn) {
   const pid = btn.dataset.pid;
-  const slot = document.querySelector(`.pzh[data-pid="${CSS.escape(pid)}"]`);
+  const item = (state.papers?.items || []).find((x) => x.id === pid);
+  const sum = document.querySelector(`.sum[data-pid="${CSS.escape(pid)}"]`);
+  // 已有译文 → 只在原文/译文之间切换，不再花钱
+  if (btn.dataset.zh === "1" && item && item.zh) {
+    if (state.paperShowEn.has(pid)) state.paperShowEn.delete(pid);
+    else state.paperShowEn.add(pid);
+    if (sum) sum.textContent = pickAbstract(item);
+    btn.textContent = state.paperShowEn.has(pid) ? "显示译文" : "显示原文";
+    return;
+  }
   btn.disabled = true;
   btn.textContent = "译…";
-  if (slot) slot.textContent = "";
   let r;
   try {
     r = await (await fetch("/api/papers/translate", {
@@ -934,9 +987,11 @@ async function translateAbstract(btn) {
       body: JSON.stringify({ id: pid, scope: "abstract" }) })).json();
   } catch (e) { r = { ok: false, error: String(e) }; }
   btn.disabled = false;
-  btn.textContent = r.ok ? "译文 ✓" : "译摘要";
-  if (!r.ok) { toast("翻译失败：" + (r.error || ""), 4000); return; }
-  if (slot) slot.innerHTML = `<div class="sum zh">${esc(r.zh)}</div>`;
+  if (!r.ok) { btn.textContent = "译摘要"; toast("翻译失败：" + (r.error || ""), 4000); return; }
+  if (item) item.zh = r.zh;
+  btn.dataset.zh = "1";
+  btn.textContent = "显示原文";
+  if (sum) sum.textContent = r.zh;
 }
 
 async function openPaper(pid) {
@@ -1600,6 +1655,10 @@ $("#openSettings").onclick = async () => {
   $("#keySrc").style.color = cfg._key_source === "jiyi" ? "var(--danger)" : "";
   $("#mossCount").value = moss.day_count || 6;
   $("#mossOffline").checked = !!moss.offline;
+  const pp = cfg.papers || {};
+  $("#paperAutoTl").checked = pp.auto_abstract !== false;
+  $("#paperCats").value = (pp.categories || []).join(", ");
+  $("#paperMax").value = pp.max || 25;
   const arc = cfg.archive || {};
   $("#arcMode").value = arc.mode || "off";
   $("#arcDays").value = arc.days || 90;
@@ -1880,6 +1939,9 @@ function settingsBody() {
             offline: $("#mossOffline").checked },
     dedupe: { cross_day: $("#crossDay").checked },
     archive: { mode: $("#arcMode").value, days: Number($("#arcDays").value) || 90 },
+    papers: { auto_abstract: $("#paperAutoTl").checked,
+              categories: ($("#paperCats").value || "").split(",").map((x) => x.trim()).filter(Boolean),
+              max: Number($("#paperMax").value) || 25 },
   };
 }
 

@@ -177,8 +177,15 @@ def _decorate(items: list[dict], include_old: bool = False) -> dict:
         out.append(row)
     if touched:
         _write_json(_seen_path(), sn)
+    absm = abs_cache()
+    for x in out:
+        pid = str(x.get("id")) or ""
+        z = absm.get(pid, "")
+        if not z:                      # 早期版本把摘要译文存在全文缓存里，兼容一下别重复收费
+            z = (load_paper(pid).get("abstract_zh") or "") if pid else ""
+        x["zh"] = _clean_zh(z)
     return {"items": out, "hidden_old": hidden, "starred": len(st),
-            "new_count": sum(1 for x in out if x["is_new"])}
+            "new_count": sum(1 for x in out if x["is_new"]), "auto": None}
 
 
 def list_papers(cfg: dict, force: bool = False, include_old: bool = False) -> dict:
@@ -188,8 +195,10 @@ def list_papers(cfg: dict, force: bool = False, include_old: bool = False) -> di
         try:
             cached = json.loads(path.read_text(encoding="utf-8"))
             if time.time() - float(cached.get("at") or 0) < LIST_TTL:
+                _d = _decorate(cached.get("items") or [], include_old)
+                _d["auto"] = auto_enabled(cfg)
                 return {"ok": True, "cached": True, "at": cached.get("at"),
-                        **_decorate(cached.get("items") or [], include_old), "error": ""}
+                        **_d, "error": ""}
         except (OSError, ValueError):
             pass
     cats = _cfg_cats(cfg)
@@ -203,9 +212,10 @@ def list_papers(cfg: dict, force: bool = False, include_old: bool = False) -> di
         if path.exists():
             try:
                 old = json.loads(path.read_text(encoding="utf-8"))
+                _d2 = _decorate(old.get("items") or [], include_old)
+                _d2["auto"] = auto_enabled(cfg)
                 return {"ok": True, "cached": True, "stale": True, "at": old.get("at"),
-                        **_decorate(old.get("items") or [], include_old),
-                        "error": f"{type(exc).__name__}：拉取失败，显示上次的"}
+                        **_d2, "error": f"{type(exc).__name__}：拉取失败，显示上次的"}
             except (OSError, ValueError):
                 pass
         return {"ok": False, "items": [], "error": f"{type(exc).__name__}：拉取失败"}
@@ -213,8 +223,10 @@ def list_papers(cfg: dict, force: bool = False, include_old: bool = False) -> di
         return {"ok": False, "items": [], "error": "arXiv 没返回条目"}
     blob = {"at": time.time(), "cats": cats, "items": items}
     _write_json(path, blob)
+    _d3 = _decorate(items, include_old)
+    _d3["auto"] = auto_enabled(cfg)
     return {"ok": True, "cached": False, "at": blob["at"],
-            **_decorate(items, include_old), "error": ""}
+            **_d3, "error": ""}
 
 
 # ------------------------------------------------------------------ 正文
@@ -312,6 +324,7 @@ def _translate_block(text: str, tr: dict) -> str:
         "- 术语：harness / benchmark / ablation 这类保留英文；首次出现可在括号里给简短中文\n"
         "- 公式、变量名、引用编号（如 [12]）原样保留\n"
         "- 不要总结、不要增删内容，逐句对应\n"
+        "- 不要输出「摘要：」「标题：」这类前缀，也不要翻译标题\n"
         "- 只输出译文，不要解释、不要代码块\n\n"
         + text
     )
@@ -395,6 +408,99 @@ def translate(pid: str, cfg: dict, scope: str = "abstract") -> dict:
     paper["translated_at"] = time.time()
     save_paper(pid, paper)
     return {"ok": True, "scope": scope, "paras_zh": zh}
+
+
+def _clean_zh(text: str) -> str:
+    """模型有时会把标题也翻进来、或加个「摘要：」前缀。标题卡上已经有了，摘要里不要。"""
+    t = (text or "").strip()
+    t = re.sub(r"^\s*标\s*题\s*[:：].*?(?=\n|$)", "", t).strip()
+    t = re.sub(r"^\[[^\]]*\]\s*", "", t).strip()      # 开头的 [2612.06321v1]
+    for _ in range(3):
+        t2 = re.sub(r"^\s*摘\s*要\s*[:：]\s*", "", t)
+        if t2 == t:
+            break
+        t = t2
+    return t.strip()
+
+
+def _abs_path() -> Path:
+    return _dir() / "abs.json"
+
+
+def abs_cache() -> dict:
+    """{id: 中文摘要}。摘要译文单独存，列表渲染时直接用，不用去读全文缓存。"""
+    return _read_json(_abs_path(), {})
+
+
+def auto_enabled(cfg: dict) -> bool:
+    return bool((cfg.get("papers") or {}).get("auto_abstract", True))
+
+
+def _item_of(pid: str) -> dict:
+    """从 list.json 里取这一条（标题 + 英文摘要），不碰全文缓存。"""
+    lst = _read_json(_dir() / "list.json", {})
+    for it in lst.get("items") or []:
+        if str(it.get("id")) == pid:
+            return it
+    return {}
+
+
+def translate_abstract(pid: str, cfg: dict) -> dict:
+    """翻一条摘要（同步）。已经翻过的直接回缓存。"""
+    pid = _safe_id(pid)
+    cache = abs_cache()
+    if cache.get(pid):
+        return {"ok": True, "id": pid, "zh": cache[pid], "cached": True}
+    item = _item_of(pid)
+    if not item:
+        return {"ok": False, "id": pid, "error": "列表里没有这条"}
+    import intel
+    tr = intel.llm_endpoint(cfg, "translate")
+    if not (tr.get("base_url") or "").strip():
+        return {"ok": False, "id": pid, "error": "没有可用的翻译端点"}
+    # 只送摘要正文：标题卡上已经有，送进去模型就会翻一遍、还加「标题：/摘要：」前缀
+    text = (item.get("abstract") or "").strip()
+    if not text:
+        return {"ok": False, "id": pid, "error": "这条没有摘要"}
+    out = _clean_zh(_translate_block(text, tr))
+    if not out:
+        return {"ok": False, "id": pid, "error": "模型没有返回译文"}
+    cache[pid] = out
+    _write_json(_abs_path(), cache)
+    return {"ok": True, "id": pid, "zh": out, "cached": False}
+
+
+def translate_abstracts(ids: list[str], cfg: dict) -> dict:
+    """批量翻摘要（并发 4）。已翻过的跳过，返回 {id: 译文}。"""
+    cache = abs_cache()
+    todo = []
+    for pid in ids or []:
+        try:
+            pid = _safe_id(pid)
+        except ValueError:
+            continue
+        if pid not in cache and pid not in todo:
+            todo.append(pid)
+    if not todo:
+        return {"ok": True, "zh": cache, "translated": 0, "skipped": len(ids or [])}
+    from concurrent.futures import ThreadPoolExecutor
+
+    got, failed = {}, 0
+
+    def one(pid: str) -> None:
+        nonlocal failed
+        try:
+            r = translate_abstract(pid, cfg)
+            if r.get("ok"):
+                got[r["id"]] = r["zh"]
+            else:
+                failed += 1
+        except Exception:  # noqa: BLE001
+            failed += 1
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(one, todo))
+    return {"ok": True, "zh": abs_cache(), "translated": len(got), "failed": failed}
 
 
 def progress() -> dict:

@@ -740,4 +740,18 @@ _allow = {"btn", "mini", "icon", "primary", "on"}     # 组合类，样式挂在
 _missing = sorted(c for c in _btn_classes - _allow if f".{c}" not in _css)
 ck("每个按钮 class 都有样式", not _missing, _missing)
 
+# ── 论文摘要：模型爱把标题也翻进来 / 加「摘要：」前缀，得清掉
+_ppd = _pp.PAPERS
+_pp.PAPERS = Path(_tf.mkdtemp(prefix="fathom-abs-"))
+try:
+    ck("去掉标题行", _pp._clean_zh("标题：[x] 线性？\n\n摘要：摘要：正文。") == "正文。",
+       _pp._clean_zh("标题：[x] 线性？\n\n摘要：摘要：正文。"))
+    ck("去掉重复摘要前缀", _pp._clean_zh("摘要：摘要：内容") == "内容", _pp._clean_zh("摘要：摘要：内容"))
+    ck("正常文本原样", _pp._clean_zh("  正常摘要。 ") == "正常摘要。")
+    ck("默认开启自动翻译", _pp.auto_enabled({}) is True)
+    ck("配置可关掉", _pp.auto_enabled({"papers": {"auto_abstract": False}}) is False)
+    ck("空输入不炸", _pp._clean_zh("") == "")
+finally:
+    _pp.PAPERS = _ppd
+
 main()

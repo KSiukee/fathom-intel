@@ -1492,6 +1492,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"ok": True, "host": host, "cleared": bool(host),
                             "running": running or True})
             return
+        if self.path == "/api/papers/abstracts":
+            import papers as _papers
+            try:
+                payload = json.loads(self._body().decode("utf-8") or "{}")
+            except ValueError:
+                payload = {}
+            ids = payload.get("ids") or []
+            if not isinstance(ids, list):
+                ids = []
+            self.send_json(_papers.translate_abstracts([str(x) for x in ids][:60],
+                                                       load_config()))
+            return
         if self.path == "/api/papers/star":
             import papers as _papers
             try:
@@ -1517,7 +1529,7 @@ class Handler(BaseHTTPRequestHandler):
                 if scope == "full":
                     out = _papers.start_full(pid, cfg)
                 else:
-                    out = _papers.translate(pid, cfg, "abstract")
+                    out = _papers.translate_abstract(pid, cfg)
             except ValueError as exc:
                 out = {"ok": False, "error": str(exc)}
             self.send_json(out, 200 if out.get("ok") else 400)
