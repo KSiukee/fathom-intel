@@ -329,6 +329,17 @@ body.compact .card .links .deepen{margin-left:0}
 @keyframes spin{to{transform:rotate(360deg)}}
 .health{display:flex;align-items:center;gap:4px}
 .health .retry{margin-left:auto;padding:0 6px;font-size:10px;white-space:nowrap;flex:0 0 auto;line-height:16px}
+
+/* 论文 */
+.card.paper .sum{margin:6px 0 2px;color:var(--ink-soft);font-size:13px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pzh .sum.zh{margin:6px 0 0;font-size:13px;color:var(--ink);line-height:1.75}
+.paperbar{display:flex;gap:6px;align-items:center;margin:0 0 10px;flex-wrap:wrap}
+.paperbar .btn{padding:2px 9px;font-size:11.5px}
+.paperbar .spacer{flex:1}
+.paperbody .pen{color:var(--ink-soft);font-size:13.5px;line-height:1.7;margin:0 0 6px}
+.paperbody .pzh-t{color:var(--ink);font-size:14.5px;line-height:1.9;margin:0 0 14px}
+.paperbody .muted-skip{color:var(--weak);font-size:12px}
 </style>
 </head>
 <body>
@@ -337,6 +348,7 @@ body.compact .card .links .deepen{margin-left:0}
   <nav class="tabs">
     <button class="tab on" data-view="today">今日</button>
     <button class="tab" data-view="stars">收藏</button>
+      <button class="tab" data-view="papers" title="点这里才去拉 arXiv（不跟日常抓取走）">论文</button>
   </nav>
   <div class="spacer"></div>
   <div class="prog" id="prog"><i id="progBar"></i></div>
@@ -633,7 +645,8 @@ body.compact .card .links .deepen{margin-left:0}
 <script>
 const $ = (s) => document.querySelector(s);
 const state = { data: null, date: "", filter: "", view: "today", stars: new Set(), starClusters: [], sort: localStorage.getItem("intel-sort") || "score",
-  sel: -1, selSrc: new Set(), selKw: new Set(), health: null };
+  sel: -1, selSrc: new Set(), selKw: new Set(), health: null,
+  papers: null, paper: null, paperView: "both", paperTimer: null };
 const tierName = {1: "一手", 2: "媒体", 3: "社区"};
 
 function toast(msg, ms = 3200) {
@@ -765,6 +778,7 @@ function renderStats() {
 
 function renderList() {
   const box = $("#list");
+  if (state.view === "papers") { renderPapers(); return; }
   const onlyNews = $("#onlyNews").checked;
   const source = state.view === "stars" ? state.starClusters : (state.data.clusters || []);
   const list = source.filter((c) => {
@@ -829,6 +843,165 @@ function renderList() {
     el.classList.toggle("open");
   }));
 }
+
+// ── 论文 ───────────────────────────────────────────────────
+// 注意：只有切到「论文」标签、或点「刷新」时才请求 /api/papers，日常抓取不碰这里。
+async function loadPapers(force) {
+  const box = $("#list");
+  box.innerHTML = `<div class="muted"><span class="spin"></span> 拉 arXiv 列表…</div>`;
+  let r;
+  try {
+    r = await (await fetch("/api/papers" + (force ? "?force=1" : ""))).json();
+  } catch (e) {
+    r = { ok: false, items: [], error: String(e) };
+  }
+  state.papers = r;
+  renderPapers();
+}
+
+function renderPapers() {
+  const box = $("#list");
+  const r = state.papers || { items: [] };
+  const items = r.items || [];
+  $("#count").textContent = `${items.length} 篇`;
+  if (!items.length) {
+    box.innerHTML = `<div class="empty">没拉到论文：${esc(r.error || "未知原因")}
+      <div style="margin-top:8px"><button class="btn" id="paperReload">重试</button></div></div>`;
+    const b = $("#paperReload");
+    if (b) b.onclick = () => loadPapers(true);
+    return;
+  }
+  const note = r.cached ? "（缓存）" : "（刚拉的）";
+  box.innerHTML = `<div class="fhint" style="margin:0 0 8px">
+      共 ${items.length} 篇 · ${note} · 点「读」看全文，点「译摘要」只花约 0.1 分
+    </div>` + items.map((it) => {
+    const when = (it.published || "").slice(5);
+    const who = (it.authors || [])[0] || "";
+    return `<article class="card paper" data-pid="${esc(it.id)}">
+      <h3>${esc(it.title)}</h3>
+      <div class="chips">
+        <span class="chip src">${esc((it.cats || [])[0] || "arXiv")}</span>
+        <span class="chip date">${esc(when)}</span>
+        ${who ? `<span class="chip">${esc(who)}${(it.authors || []).length > 1 ? " 等" : ""}</span>` : ""}
+      </div>
+      <div class="sum">${esc(it.abstract)}</div>
+      <div class="links">
+        <button class="paper-read" data-pid="${esc(it.id)}">读</button>
+        <button class="paper-abs" data-pid="${esc(it.id)}" title="只翻标题+摘要，约 0.1 分">译摘要</button>
+        <span class="pzh" data-pid="${esc(it.id)}"></span>
+      </div>
+    </article>`;
+  }).join("");
+}
+
+async function translateAbstract(btn) {
+  const pid = btn.dataset.pid;
+  const slot = document.querySelector(`.pzh[data-pid="${CSS.escape(pid)}"]`);
+  btn.disabled = true;
+  btn.textContent = "译…";
+  if (slot) slot.textContent = "";
+  let r;
+  try {
+    r = await (await fetch("/api/papers/translate", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: pid, scope: "abstract" }) })).json();
+  } catch (e) { r = { ok: false, error: String(e) }; }
+  btn.disabled = false;
+  btn.textContent = r.ok ? "译文 ✓" : "译摘要";
+  if (!r.ok) { toast("翻译失败：" + (r.error || ""), 4000); return; }
+  if (slot) slot.innerHTML = `<div class="sum zh">${esc(r.zh)}</div>`;
+}
+
+async function openPaper(pid) {
+  const body = $("#drawerBody");
+  $("#drawerTitle").textContent = "论文";
+  $("#drawerTts").style.display = "none";
+  $("#drawer").classList.add("on");
+  body.innerHTML = `<div class="muted"><span class="spin"></span> 取正文…</div>`;
+  let d;
+  try { d = await (await fetch("/api/papers/detail?id=" + encodeURIComponent(pid))).json(); }
+  catch (e) { d = { ok: false, error: String(e) }; }
+  if (!d.ok) { body.innerHTML = `<div class="muted">取不到：${esc(d.error || "")}</div>`; return; }
+  state.paper = d;
+  state.paperView = d.paras_zh ? "both" : "orig";
+  renderPaper();
+}
+
+function renderPaper() {
+  const d = state.paper;
+  if (!d) return;
+  const body = $("#drawerBody");
+  $("#drawerTitle").textContent = "读 · " + (d.title || d.id);
+  const est = { full: "约 ¥0.05" };
+  const zh = d.paras_zh || {};
+  const nZh = Object.keys(zh).length;
+  const head = `<div class="paperbar">
+      <button class="btn ${state.paperView === "orig" ? "primary" : ""}" data-pv="orig">原文</button>
+      <button class="btn ${state.paperView === "both" ? "primary" : ""}" data-pv="both">对照</button>
+      <button class="btn ${state.paperView === "zh" ? "primary" : ""}" data-pv="zh">译文</button>
+      <span class="spacer"></span>
+      <span class="fhint" id="paperProg" style="margin:0">${d.has_html ? "" : "只有摘要（这篇没有 HTML 全文）"}${
+        nZh ? ` · 已译 ${nZh}/${(d.paras || []).length} 段` : ""}</span>
+      <button class="btn" id="paperFull" ${d.has_html ? "" : "disabled"}
+        title="翻全文按 token 计费，实测一篇约 4~5 分">译全文 ${est.full}</button>
+    </div>`;
+  const rows = d.has_html && (d.paras || []).length
+    ? d.paras.map((p, i) => {
+        const t = zh[String(i)];
+        const enHtml = `<p class="pen">${esc(p)}</p>`;
+        const zhHtml = t ? `<p class="pzh-t">${esc(t)}</p>` : "";
+        if (state.paperView === "orig") return enHtml;
+        if (state.paperView === "zh") return zhHtml || `<p class="pen muted-skip">（未译）</p>`;
+        return enHtml + zhHtml;
+      }).join("")
+    : `<div class="readwrap"><p>${esc(d.abstract || "（无正文）")}</p></div>`;
+  body.innerHTML = head + `<div class="readwrap paperbody">${rows}</div>`;
+  body.scrollTop = 0;
+
+  body.querySelectorAll("[data-pv]").forEach((b) => {
+    b.onclick = () => { state.paperView = b.dataset.pv; renderPaper(); };
+  });
+  const full = $("#paperFull");
+  if (full) full.onclick = () => startPaperFull(d.id);
+}
+
+async function startPaperFull(pid) {
+  if (!confirm("翻全文会消耗 token（实测一篇约 ¥0.05，40 秒左右）。继续？")) return;
+  const btn = $("#paperFull");
+  if (btn) { btn.disabled = true; btn.textContent = "翻译中…"; }
+  let r;
+  try {
+    r = await (await fetch("/api/papers/translate", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: pid, scope: "full" }) })).json();
+  } catch (e) { r = { ok: false, error: String(e) }; }
+  if (!r.ok) { toast("启动失败：" + (r.error || ""), 4000); if (btn) { btn.disabled = false; btn.textContent = "译全文"; } return; }
+  pollPaper(pid);
+}
+
+function pollPaper(pid) {
+  clearInterval(state.paperTimer);
+  state.paperTimer = setInterval(async () => {
+    let st;
+    try { st = await (await fetch("/api/papers/progress")).json(); } catch (e) { return; }
+    const p = $("#paperProg");
+    if (p) p.textContent = `${st.pct}% · ${st.done}/${st.total} 段 · ${st.msg || ""}`;
+    if (!st.running) {
+      clearInterval(state.paperTimer);
+      const d = await (await fetch("/api/papers/detail?id=" + encodeURIComponent(pid))).json();
+      if (d.ok) { state.paper = d; state.paperView = "both"; renderPaper(); }
+      if (st.error) toast("翻译中断：" + st.error, 4000);
+      else toast("全文翻译完成", 2400);
+    }
+  }, 1500);
+}
+
+document.addEventListener("click", (e) => {
+  const rd = e.target.closest(".paper-read");
+  if (rd) { openPaper(rd.dataset.pid); return; }
+  const ab = e.target.closest(".paper-abs");
+  if (ab) { translateAbstract(ab); return; }
+});
 
 // 把某张卡标成「选中」（抽屉打开时能看出是哪条）
 function markCard(el) {
@@ -1013,6 +1186,7 @@ document.querySelectorAll(".tab").forEach((t) => {
       state.starClusters = r.clusters || [];
       state.stars = new Set(r.cids || []);
     }
+    if (state.view === "papers") { await loadPapers(false); return; }
     renderList();
   };
 });
@@ -2199,6 +2373,11 @@ load(_wantDay).then(() => {
   const _sec = q.get("settings");
   if (_sec && _sec !== "1") setSettingsSection(_sec);   // ?settings=about 直达某一页
 }
+  if (q.get("view") === "papers") {
+    state.view = "papers";
+    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.view === "papers"));
+    loadPapers(false);
+  }
   if (q.get("compact") === "1") applyCompact(true);        // QA/截图用
   if (q.get("filter") === "1") { $("#fpanel").hidden = false; fpBuild(); }
   if (q.get("topics")) openTopics();

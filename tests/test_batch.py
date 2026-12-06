@@ -670,4 +670,35 @@ try:
 finally:
     _si.ram_gb, _si.gpus = _ram, _gpus
 
+# ── 论文：id 防穿越 / 分块 / 估费 / Atom 解析
+import papers as _pp
+ck("id 里的路径被剥掉", "/" not in _pp._safe_id("../../etc/passwd")
+   and ".." not in _pp._safe_id("../../etc/passwd"))
+try:
+    _pp._safe_id("///")
+    ck("空 id 要抛错", False)
+except ValueError:
+    ck("空 id 要抛错", True)
+
+_ps = ["x" * 500, "y" * 500, "z" * 500]
+_ch = _pp._chunks(_ps)
+ck("分块不超上限", all(sum(len(_ps[i]) for i in b) <= _pp.CHUNK_CHARS for b in _ch), _ch)
+ck("分块覆盖全部段落", sorted(i for b in _ch for i in b) == [0, 1, 2])
+
+_est1 = _pp.estimate({"title": "T", "abstract": "a" * 400}, "abstract")
+_est2 = _pp.estimate({"title": "T", "paras": ["b" * 40000]}, "full")
+ck("全文估费远大于摘要", _est2["cost"] > _est1["cost"] * 10, (_est1["cost"], _est2["cost"]))
+ck("摘要估费在 1 分以内", _est1["cost"] < 0.01, _est1["cost"])
+
+_xml = b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+<id>http://arxiv.org/abs/2612.00001v2</id><title>A  Test
+ Title</title>
+<summary>Some  abstract.</summary><published>2026-12-03T00:00:00Z</published>
+<author><name>Ann</name></author><category term="cs.AI"/></entry></feed>"""
+_rows = _pp._parse_feed(_xml)
+ck("Atom 解析出 1 条", len(_rows) == 1, len(_rows))
+ck("id 带版本号", _rows[0]["id"] == "2612.00001v2", _rows[0]["id"])
+ck("标题空白归一", _rows[0]["title"] == "A Test Title", _rows[0]["title"])
+ck("日期截到天", _rows[0]["published"] == "2026-12-03", _rows[0]["published"])
+
 main()

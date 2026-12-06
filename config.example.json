@@ -101,5 +101,13 @@
   "category_quota": {
     "*": 0.7,
     "摄影": 0.45
+  },
+  "papers": {
+    "categories": [
+      "cs.AI",
+      "cs.CL",
+      "cs.LG"
+    ],
+    "max": 25
   }
 }

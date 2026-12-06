@@ -1124,6 +1124,24 @@ class Handler(BaseHTTPRequestHandler):
             day = urllib.parse.parse_qs(parsed.query).get("date", [""])[0]
             self.send_json(digest(day or None))
             return
+        if parsed.path == "/api/papers":
+            import papers as _papers
+            force = urllib.parse.parse_qs(parsed.query).get("force", [""])[0] == "1"
+            self.send_json(_papers.list_papers(load_config(), force=force))
+            return
+        if parsed.path == "/api/papers/detail":
+            import papers as _papers
+            pid = urllib.parse.parse_qs(parsed.query).get("id", [""])[0]
+            try:
+                self.send_json(_papers.detail(pid) if pid
+                               else {"ok": False, "error": "缺 id"})
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 400)
+            return
+        if parsed.path == "/api/papers/progress":
+            import papers as _papers
+            self.send_json(_papers.progress())
+            return
         if parsed.path == "/api/read":
             import reader as _reader
             target = urllib.parse.parse_qs(parsed.query).get("url", [""])[0]
@@ -1471,6 +1489,24 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=run_pipeline, args=("",), daemon=True).start()
             self.send_json({"ok": True, "host": host, "cleared": bool(host),
                             "running": running or True})
+            return
+        if self.path == "/api/papers/translate":
+            import papers as _papers
+            try:
+                payload = json.loads(self._body().decode("utf-8") or "{}")
+            except ValueError:
+                payload = {}
+            pid = str(payload.get("id") or "")
+            scope = str(payload.get("scope") or "abstract")
+            cfg = load_config()
+            try:
+                if scope == "full":
+                    out = _papers.start_full(pid, cfg)
+                else:
+                    out = _papers.translate(pid, cfg, "abstract")
+            except ValueError as exc:
+                out = {"ok": False, "error": str(exc)}
+            self.send_json(out, 200 if out.get("ok") else 400)
             return
         if self.path in ("/api/models/download", "/api/models/reset"):
             import downloader as dl

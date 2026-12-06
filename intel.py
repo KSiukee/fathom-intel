@@ -1045,7 +1045,13 @@ def llm_json(prompt: str, tr: dict, timeout: float = 300,
         "response_format": {"type": "json_object"},
     }
     if tr.get("no_think"):
-        payload["chat_template_kwargs"] = {"enable_thinking": False}
+        # 跟 _post_chat 保持同一套判断：DeepSeek 云端只认 thinking/reasoning_effort，
+        # 发 chat_template_kwargs 会被拒（400）→ 空串。这里漏过判，论文翻译因此全空。
+        if is_deepseek(base, tr.get("model")):
+            payload["thinking"] = {"type": "disabled"}
+            payload["reasoning_effort"] = "none"
+        else:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         base + "/chat/completions", data=body,

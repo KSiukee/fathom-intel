@@ -1,0 +1,349 @@
+"""论文：列表（arXiv API，**只在点开「论文」时拉**）+ 全文（HTML 版）+ 分块翻译（磁盘缓存）。
+
+三条设计约束：
+
+1. **不跟日常抓取走**。日报那套（RSS → 聚类 → 判读）跟论文是两种东西：
+   论文按提交日期排、量大、正文长。混进去会拖慢每天那一轮，还会把 token 花在没人看的论文上。
+   所以这里只有 `list_papers()` 一个入口，而它只由「点论文栏目」这个动作触发。
+
+2. **摘要先翻、全文按需**。实测：摘要 264~387 token（约 0.14 分），
+   全文 16k~18k token（约 3 分）。一进页面就翻全文，等于每次开都烧 3 分钱。
+
+3. **全文只认 HTML 版**。纯标准库解不了 PDF，`arxiv.org/html/<id>` 有就用，没有就只给摘要，
+   并且如实告诉用户「这篇只有 PDF」。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = (Path(__import__("sys").executable).resolve().parent
+        if getattr(__import__("sys"), "frozen", False) else Path(__file__).resolve().parent)
+DATA = ROOT / "data"
+PAPERS = DATA / "papers"
+
+API = "http://export.arxiv.org/api/query"
+NS = {"a": "http://www.w3.org/2005/Atom"}
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Fathom-papers/1.0"
+LIST_TTL = 3 * 3600          # 列表缓存 3 小时；点栏目时若过期才真去拉
+CHUNK_CHARS = 1200           # 每次翻译的字符上限（按段落边界切）
+DEFAULT_CATS = ["cs.AI", "cs.CL", "cs.LG"]
+
+STATE = {"id": "", "running": False, "done": 0, "total": 0, "msg": "", "error": ""}
+_LOCK = threading.Lock()
+
+
+def _dir() -> Path:
+    PAPERS.mkdir(parents=True, exist_ok=True)
+    return PAPERS
+
+
+def _safe_id(pid: str) -> str:
+    """只留字母数字点横线，防路径穿越（cid 那次教训）。
+
+    光过滤字符还不够：`../../etc/passwd` 会变成 `....etcpasswd`——没有斜杠确实穿不出去，
+    但一堆前导点看着就脏。这里再把首尾的点和横线剥掉、把连续点折成一个。
+    """
+    s = "".join(ch for ch in (pid or "") if ch.isalnum() or ch in ".-_")[:60]
+    s = s.strip(".-_")
+    while ".." in s:
+        s = s.replace("..", ".")
+    if not s or set(s) <= set(".-_"):
+        raise ValueError("论文 id 不合法")
+    return s
+
+
+def _get(url: str, timeout: float = 25.0, max_bytes: int = 4_000_000) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": UA,
+                                               "Accept": "application/atom+xml,text/html,*/*"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read(max_bytes)
+
+
+def _cfg_cats(cfg: dict) -> list[str]:
+    c = ((cfg.get("papers") or {}).get("categories") or DEFAULT_CATS)
+    return [str(x) for x in c if str(x).strip()] or DEFAULT_CATS
+
+
+def _cfg_max(cfg: dict) -> int:
+    try:
+        n = int((cfg.get("papers") or {}).get("max") or 25)
+    except (TypeError, ValueError):
+        n = 25
+    return max(5, min(60, n))
+
+
+# ------------------------------------------------------------------ 列表
+
+def _parse_feed(xml: bytes) -> list[dict]:
+    out = []
+    root = ET.fromstring(xml)
+    for e in root.findall("a:entry", NS):
+        aid = (e.findtext("a:id", default="", namespaces=NS) or "").strip()
+        m = re.search(r"abs/([^v]+)v(\d+)", aid)
+        if not m:
+            continue
+        pid = f"{m.group(1)}v{m.group(2)}"
+        title = re.sub(r"\s+", " ", e.findtext("a:title", default="", namespaces=NS) or "").strip()
+        summary = re.sub(r"\s+", " ", e.findtext("a:summary", default="", namespaces=NS) or "").strip()
+        pub = (e.findtext("a:published", default="", namespaces=NS) or "")[:10]
+        cats = [c.get("term") for c in e.findall("a:category", NS) if c.get("term")]
+        authors = [a.findtext("a:name", default="", namespaces=NS)
+                   for a in e.findall("a:author", NS)][:4]
+        out.append({"id": pid, "title": title, "abstract": summary, "published": pub,
+                    "cats": cats[:3], "authors": [a for a in authors if a],
+                    "url": f"https://arxiv.org/abs/{pid}"})
+    return out
+
+
+def list_papers(cfg: dict, force: bool = False) -> dict:
+    """拉列表（有 3 小时缓存）。**只由「点论文栏目」触发，不在日常抓取里。**"""
+    path = _dir() / "list.json"
+    if not force and path.exists():
+        try:
+            cached = json.loads(path.read_text(encoding="utf-8"))
+            if time.time() - float(cached.get("at") or 0) < LIST_TTL:
+                return {"ok": True, "cached": True, "at": cached.get("at"),
+                        "items": cached.get("items") or [], "error": ""}
+        except (OSError, ValueError):
+            pass
+    cats = _cfg_cats(cfg)
+    q = " OR ".join(f"cat:{c}" for c in cats)
+    url = (f"{API}?search_query={urllib.parse.quote(q)}"
+           f"&sortBy=submittedDate&sortOrder=descending&max_results={_cfg_max(cfg)}")
+    try:
+        items = _parse_feed(_get(url, timeout=30))
+    except Exception as exc:  # noqa: BLE001
+        # 拉不到就退回旧缓存，别让栏目变白板
+        if path.exists():
+            try:
+                old = json.loads(path.read_text(encoding="utf-8"))
+                return {"ok": True, "cached": True, "stale": True, "at": old.get("at"),
+                        "items": old.get("items") or [],
+                        "error": f"{type(exc).__name__}：拉取失败，显示上次的"}
+            except (OSError, ValueError):
+                pass
+        return {"ok": False, "items": [], "error": f"{type(exc).__name__}：拉取失败"}
+    if not items:
+        return {"ok": False, "items": [], "error": "arXiv 没返回条目"}
+    blob = {"at": time.time(), "cats": cats, "items": items}
+    try:
+        path.write_text(json.dumps(blob, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    return {"ok": True, "cached": False, "at": blob["at"], "items": items, "error": ""}
+
+
+# ------------------------------------------------------------------ 正文
+
+def _paper_path(pid: str) -> Path:
+    return _dir() / f"{_safe_id(pid)}.json"
+
+
+def load_paper(pid: str) -> dict:
+    try:
+        return json.loads(_paper_path(pid).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_paper(pid: str, data: dict) -> None:
+    try:
+        _paper_path(pid).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def detail(pid: str) -> dict:
+    """取正文：优先 HTML 版全文；没有就退回摘要。结果落盘。"""
+    pid = _safe_id(pid)
+    cached = load_paper(pid)
+    if cached.get("paras"):
+        return {"ok": True, "cached": True, **cached}
+    import reader
+
+    meta = {"id": pid, "title": "", "abstract": "", "paras": [], "has_html": False,
+            "at": time.time(), "url": f"https://arxiv.org/abs/{pid}"}
+    # ① 摘要页：标题 + abstract
+    try:
+        r = reader.extract(meta["url"], timeout=20)
+        if r.get("ok"):
+            meta["title"] = r.get("title") or ""
+            for p in r.get("paras") or []:
+                if p.lower().startswith("abstract"):
+                    meta["abstract"] = p
+                    break
+            if not meta["abstract"] and (r.get("paras") or []):
+                meta["abstract"] = r["paras"][0]
+    except Exception:  # noqa: BLE001
+        pass
+    # ② HTML 全文（有就上，没有就算了）
+    try:
+        h = reader.extract(f"https://arxiv.org/html/{pid}", timeout=30)
+        if h.get("ok") and (h.get("chars") or 0) > 3000:
+            meta["paras"] = h.get("paras") or []
+            meta["has_html"] = True
+            meta["title"] = meta["title"] or h.get("title") or ""
+    except Exception:  # noqa: BLE001
+        pass
+    if not meta["paras"] and not meta["abstract"]:
+        return {"ok": False, "error": "取不到这篇（可能只有 PDF）", "id": pid}
+    save_paper(pid, meta)
+    return {"ok": True, "cached": False, **meta}
+
+
+# ------------------------------------------------------------------ 翻译
+
+def _chunks(paras: list[str]) -> list[list[int]]:
+    """按段落切成 ≤CHUNK_CHARS 的块，返回每块的段落下标。"""
+    out, cur, size = [], [], 0
+    for i, p in enumerate(paras):
+        n = len(p)
+        if cur and size + n > CHUNK_CHARS:
+            out.append(cur)
+            cur, size = [], 0
+        cur.append(i)
+        size += n
+    if cur:
+        out.append(cur)
+    return out
+
+
+def estimate(paper: dict, scope: str) -> dict:
+    """粗估 token 与花费（英文 4 字符≈1 token；中文输出按 1.2 倍算）。"""
+    if scope == "abstract":
+        chars = len(paper.get("title") or "") + len(paper.get("abstract") or "")
+    else:
+        chars = sum(len(p) for p in (paper.get("paras") or []))
+    tin = max(1, chars // 4)
+    tout = int(tin * 1.2)
+    cost = tin * 0.5 / 1e6 + tout * 2 / 1e6      # 与 config.prices.deepseek 一致
+    return {"chars": chars, "tokens_in": tin, "tokens_out": tout,
+            "cost": round(cost, 4), "minutes": max(1, round(tout / 600))}
+
+
+def _translate_block(text: str, tr: dict) -> str:
+    import intel
+    prompt = (
+        "你是学术翻译。把下面这段论文文字译成准确的简体中文：\n"
+        "- 术语：harness / benchmark / ablation 这类保留英文；首次出现可在括号里给简短中文\n"
+        "- 公式、变量名、引用编号（如 [12]）原样保留\n"
+        "- 不要总结、不要增删内容，逐句对应\n"
+        "- 只输出译文，不要解释、不要代码块\n\n"
+        + text
+    )
+    # 用 _post_chat 而不是 llm_text：前者对 DeepSeek / 本地两套 thinking 参数都处理了，
+    # 还会把 usage 记进账本（论文翻译花多少能看见）。
+    return (intel._post_chat([{"role": "user", "content": prompt}], tr,
+                             temperature=0.2, max_tokens=2200, timeout=240,
+                             kind="paper-translate") or "").strip()
+
+
+def translate(pid: str, cfg: dict, scope: str = "abstract") -> dict:
+    """翻译摘要或全文（同步调用；全文由 gui 起线程）。结果写回同一份缓存文件。"""
+    pid = _safe_id(pid)
+    paper = load_paper(pid)
+    if not paper:
+        paper = detail(pid)
+        if not paper.get("ok"):
+            return paper
+    import intel
+    tr = intel.llm_endpoint(cfg, "translate")
+    if not (tr.get("base_url") or "").strip():
+        return {"ok": False, "error": "没有可用的翻译端点（设置里配本地模型或 key）"}
+
+    if scope == "abstract":
+        head = (paper.get("title") or "").strip()
+        body = (paper.get("abstract") or "").strip()
+        if not body:
+            return {"ok": False, "error": "这篇没有摘要"}
+        out = _translate_block(f"Title: {head}\n\nAbstract: {body}", tr)
+        if not out:
+            return {"ok": False, "error": "模型没有返回译文"}
+        paper["abstract_zh"] = out
+        paper["model"] = tr.get("model") or ""
+        paper["translated_at"] = time.time()
+        save_paper(pid, paper)
+        return {"ok": True, "scope": scope, "zh": out}
+
+    paras = paper.get("paras") or []
+    if not paras:
+        return {"ok": False, "error": "这篇没有可翻的全文（只有 PDF）"}
+    blocks = _chunks(paras)
+    zh = paper.get("paras_zh") or {}
+    with _LOCK:
+        STATE.update(id=pid, running=True, done=len(zh), total=len(paras),
+                     msg="开始翻译", error="")
+    for bi, idxs in enumerate(blocks):
+        todo = [i for i in idxs if str(i) not in zh]
+        if not todo:
+            continue
+        text = "\n\n".join(paras[i] for i in todo)
+        if len(text) < 40:
+            for i in todo:
+                zh[str(i)] = paras[i]
+            continue
+        got = _translate_block(text, tr)
+        if not got:
+            with _LOCK:
+                STATE.update(running=False, error=f"第 {bi + 1}/{len(blocks)} 块没返回")
+            paper["paras_zh"] = zh
+            save_paper(pid, paper)
+            return {"ok": False, "error": f"第 {bi + 1} 块翻译失败，已完成的保留着"}
+        # 一块里多段时按空行切回
+        parts = [x.strip() for x in re.split(r"\n\s*\n", got) if x.strip()]
+        if len(parts) == len(todo):
+            for i, t in zip(todo, parts):
+                zh[str(i)] = t
+        else:
+            for i in todo:            # 段落数对不上就整块落在第一段，别丢内容
+                zh[str(i)] = ""
+            zh[str(todo[0])] = got
+        paper["paras_zh"] = zh
+        paper["model"] = tr.get("model") or ""
+        save_paper(pid, paper)
+        done = sum(1 for i in range(len(paras)) if zh.get(str(i)))
+        with _LOCK:
+            STATE.update(done=done, msg=f"{bi + 1}/{len(blocks)} 块")
+    with _LOCK:
+        STATE.update(running=False, done=len(paras), msg="完成")
+    paper["paras_zh"] = zh
+    paper["model"] = tr.get("model") or ""
+    paper["translated_at"] = time.time()
+    save_paper(pid, paper)
+    return {"ok": True, "scope": scope, "paras_zh": zh}
+
+
+def progress() -> dict:
+    with _LOCK:
+        st = dict(STATE)
+    st["pct"] = round(100 * st["done"] / st["total"]) if st.get("total") else 0
+    return st
+
+
+def start_full(pid: str, cfg: dict) -> dict:
+    """起线程翻全文；同一时刻只跑一篇。"""
+    with _LOCK:
+        if STATE["running"]:
+            return {"ok": False, "error": f"正在翻 {STATE['id']}，等它完成"}
+    paper = load_paper(pid) or detail(pid)
+    if not paper.get("ok"):
+        return paper
+    est = estimate(paper, "full")
+
+    def run() -> None:
+        try:
+            translate(pid, cfg, "full")
+        except Exception as exc:  # noqa: BLE001
+            with _LOCK:
+                STATE.update(running=False, error=f"{type(exc).__name__}：{exc}")
+
+    threading.Thread(target=run, daemon=True).start()
+    return {"ok": True, "est": est}
