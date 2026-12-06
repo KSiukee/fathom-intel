@@ -1592,7 +1592,8 @@ class Handler(BaseHTTPRequestHandler):
             out = dl.start(str(payload.get("id") or ""))
             self.send_json(out, 200 if out.get("ok") else 409)
             return
-        if self.path in ("/api/tts/item", "/api/tts/day", "/api/tts/deepen"):
+        if self.path in ("/api/tts/item", "/api/tts/day", "/api/tts/deepen",
+                          "/api/tts/paper"):
             import tts as _tts
             body = self._body()
             try:
@@ -1601,7 +1602,25 @@ class Handler(BaseHTTPRequestHandler):
                 payload = {}
             force = bool(payload.get("force"))
             cfg = load_config()
-            if self.path == "/api/tts/deepen":
+            if self.path == "/api/tts/paper":
+                import papers as _papers
+                pid = str(payload.get("id", ""))
+                if not pid:
+                    self.send_json({"ok": False, "error": "缺 id"}, 400)
+                    return
+                paper = _papers.load_paper(pid) or _papers.detail(pid)
+                brief = paper.get("brief") or {}
+                if not brief:
+                    self.send_json({"ok": False, "error": "这篇还没生成简报，先点「生成简报」"}, 404)
+                    return
+                script = _tts.script_for_paper(paper, brief)
+                if not script:
+                    self.send_json({"ok": False, "error": "简报里没有可念的文字"}, 400)
+                    return
+                out = _tts.speak(cfg, "paper-" + pid, script, force=force, kind="tts.paper")
+                _t = re.sub(r"^\[[^\]]{4,}\]\s*", "", paper.get("title") or "")
+                out["title"] = "论文简报 · " + _t[:24]
+            elif self.path == "/api/tts/deepen":
                 cid = str(payload.get("cid", ""))
                 if not cid:
                     self.send_json({"ok": False, "error": "缺 cid"}, 400)

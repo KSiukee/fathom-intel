@@ -787,4 +787,17 @@ _fns = _re2.findall(r"^\s*function\s+([A-Za-z_$][\w$]*)\s*\(", _js, _re2.M)
 _dup = sorted({n for n in _fns if _fns.count(n) > 1})
 ck("前端没有重名函数", not _dup, _dup)
 
+# ── 论文简报口播稿
+import tts as _tts
+_ppr = {"title": "[2612.06321v1] Linear? Representation? Hypothesis", "title_zh": ""}
+_b = {"tldr": "结论一句。", "method": "方法一句。",
+      "results": "- 结果一，提升 5.8x\n- 结果二，覆盖 12 类任务\n- 结果三，无需训练\n- 结果四，胜过 15 个基准\n- 结果五，额外一条",
+      "limits": "局限一句。"}
+_sc = _tts.script_for_paper(_ppr, _b)
+ck("口播稿去掉 [arxiv-id]", "[2612" not in _sc, _sc[:40])
+ck("口播稿把列表转成「第N，」", "第1，结果一" in _sc, _sc[60:140])
+ck("口播稿不念短横线", "- 结果" not in _sc)
+ck("条数多于 4 时说挑四条", "挑四条说" in _sc, _sc[60:120])
+ck("没有简报时返回空", _tts.script_for_paper(_ppr, {}) == "")
+
 main()

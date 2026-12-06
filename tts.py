@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import json
 import threading
 import sys
@@ -147,6 +148,41 @@ def script_for_brief(brief: dict) -> str:
     unknowns = [_clean(x) for x in (brief.get("unknowns") or []) if _clean(x)]
     if unknowns:
         parts.append("还没确定的是：" + "；".join(u.rstrip('。') for u in unknowns[:3]) + "。")
+    return "".join(parts).strip()
+
+
+def script_for_paper(paper: dict, brief: dict) -> str:
+    """论文简报口播稿：标题 → 结论 → 方法 → 关键结果 → 局限。
+
+    关键结果原文是 Markdown 列表（"- xx"），念出来要换成「第一，…」，
+    否则 TTS 会把短横线念成停顿或直接吞掉。
+    """
+    if not isinstance(brief, dict) or not brief:
+        return ""
+    parts = []
+    title = _clean(paper.get("title_zh") or paper.get("title") or "")
+    title = re.sub(r"^\[[^\]]{4,}\]\s*", "", title)      # 去掉开头的 [2612.06321v1]
+    if title:
+        parts.append(f"这一篇：{title.rstrip('。！？!?')}。")
+    tldr = _clean(brief.get("tldr") or "")
+    if tldr:
+        parts.append(tldr[:600])
+    method = _clean(brief.get("method") or "")
+    if method:
+        parts.append(f"方法上，{method[:400].rstrip('。')}。")
+    results = brief.get("results") or ""
+    lines = [_clean(x) for x in re.split(r"[\n；;]", results) if _clean(x)]
+    lines = [re.sub(r"^[-*·•\d.、)\s]+", "", x).strip() for x in lines]
+    lines = [x for x in lines if len(x) >= 3]        # 中文条目很短也算，只滤掉空壳
+    if lines:
+        parts.append(f"关键结果有 {len(lines)} 条。" if len(lines) <= 4
+                     else f"关键结果有 {len(lines)} 条，挑四条说。")
+        for i, x in enumerate(lines[:4], 1):
+            parts.append(f"第{i}，{x.rstrip('。')}。")
+    limits = _clean(brief.get("limits") or "")
+    if limits:
+        parts.append(f"局限是，{limits[:300].rstrip('。')}。")
+    parts.append("以上来自 arXiv。")
     return "".join(parts).strip()
 
 

@@ -1074,6 +1074,7 @@ function renderPaperBrief() {
       <span class="spacer"></span>
       <span class="fhint" id="briefProg" style="margin:0">${
         b ? `生成于 ${esc(b.at || "")} · ${esc(b.model || "")}` : ""}</span>
+      ${b ? `<button class="btn" id="paperBriefTts">听</button>` : ""}
       <button class="btn" id="paperBrief">${b ? "重新生成" : "生成简报"}</button>
     </div>`;
   if (!b) {
@@ -1090,6 +1091,8 @@ function renderPaperBrief() {
   });
   const btn = $("#paperBrief");
   if (btn) btn.onclick = () => startBrief(d.id);
+  const bt = $("#paperBriefTts");
+  if (bt) bt.onclick = () => playTts("/api/tts/paper", { id: d.id }, "论文简报");
 }
 
 async function startBrief(pid) {
