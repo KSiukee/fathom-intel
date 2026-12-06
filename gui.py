@@ -914,7 +914,18 @@ def about_info() -> dict:
         alive = False
 
     ol = cfg.get("online_llm") or {}
-    deepen_online = bool(ol.get("enabled")) and "deepen" in (ol.get("use_for") or [])
+    # 深挖到底走本地还是在线：按**真实端点**判。
+    # 以前只看 online_llm 标志 —— 标志开着但 deepseek.api_key 是空的，
+    # 实际早就在走本地了，关于页却写「在线 LLM」。
+    try:
+        import intel as _intel      # gui 顶部没导 intel，都是函数内延迟导入
+        _dep = _intel.llm_endpoint(cfg, "deepen")
+        _deepen_local = _intel._local_url(_dep.get("base_url") or "")
+        _m = re.search(r":(\d{2,5})", _dep.get("base_url") or "")
+        _deepen_port = int(_m.group(1)) if _m else port
+    except Exception:  # noqa: BLE001
+        _deepen_local, _deepen_port = False, port
+    deepen_online = not _deepen_local
 
     moss = cfg.get("moss") or {}
     tts_mode, tts_detail = "cloud", ""
@@ -959,8 +970,9 @@ def about_info() -> dict:
                   else f"云端 {tr_host}"},
             {"k": "推理 · 判别", "local": tr_local,
              "v": (f"本地 127.0.0.1:{port}") if tr_local else f"云端 {tr_host}"},
-            {"k": "深挖简报", "local": not deepen_online,
-             "v": ("在线 LLM" if deepen_online else "本地 LLM") + " · 检索走在线搜索"},
+            {"k": "深挖简报", "local": _deepen_local,
+             "v": (f"本地 127.0.0.1:{_deepen_port}" + ("（在跑）" if alive else "（未起）"))
+                  if _deepen_local else "在线 LLM"},
             {"k": "朗读 TTS", "local": tts_mode == "local", "v": tts_detail},
             {"k": "抓取信源", "local": False, "v": f"在线 · 启用 {src_on} 个信源"},
             {"k": "搜索补料", "local": False, "v": "在线 DeepSeek 搜索"},

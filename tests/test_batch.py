@@ -800,4 +800,29 @@ ck("口播稿不念短横线", "- 结果" not in _sc)
 ck("条数多于 4 时说挑四条", "挑四条说" in _sc, _sc[60:120])
 ck("没有简报时返回空", _tts.script_for_paper(_ppr, {}) == "")
 
+# ── 深挖：本地端点用分节文本（严格 JSON 在本地模型上行不通）
+import deepen as _dp
+_sec = _dp._parse_sections("【摘要】一句结论。\n【事实】\n- 事实一 [1]\n- 事实二 5.8x [2]\n"
+                           "【角度】\n- 无\n【影响】很重要。\n【未知】\n- 还没定\n【引用】1,2")
+ck("分节：摘要", _sec.get("summary") == "一句结论。", _sec.get("summary"))
+ck("分节：事实去掉短横线", _sec.get("facts") == ["事实一 [1]", "事实二 5.8x [2]"], _sec.get("facts"))
+ck("分节：无→空列表", _sec.get("angles") == [], _sec.get("angles"))
+ck("分节：引用解析成数字", _sec.get("citations") == [1, 2], _sec.get("citations"))
+ck("分节：散文不分节返回空", _dp._parse_sections("没有分节的一段话") == {})
+ck("分节：空输入返回空", _dp._parse_sections("") == {})
+
+# ── llm_json 的降级路：服务端不认 response_format 时改普通请求再解析
+_orig_text = _it2.llm_text
+try:
+    _it2.llm_text = lambda *a, **k: "```json\n{\"a\": 1}\n```"
+    ck("降级路能解析代码块里的 JSON", _it2._json_plain("p", {}, 10, 100, "t") == {"a": 1})
+    _it2.llm_text = lambda *a, **k: "好的，结果如下：{\"b\": 2} 希望有帮助"
+    ck("降级路能从前言后语里抓 JSON", _it2._json_plain("p", {}, 10, 100, "t") == {"b": 2})
+    _it2.llm_text = lambda *a, **k: "完全没有 JSON 的一段话"
+    ck("降级路没 JSON 返回 None", _it2._json_plain("p", {}, 10, 100, "t") is None)
+    _it2.llm_text = lambda *a, **k: ""
+    ck("降级路空回复返回 None", _it2._json_plain("p", {}, 10, 100, "t") is None)
+finally:
+    _it2.llm_text = _orig_text
+
 main()

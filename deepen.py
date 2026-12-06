@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import sys
 from datetime import datetime
@@ -77,9 +78,85 @@ def search_context(item: dict, cfg: dict, query: str | None = None) -> list[dict
     return out
 
 
+def _local_prompt(item: dict, sources: list[dict]) -> str:
+    """给本地小模型用的分节格式。
+
+    实测（Qwen4-35B）：要求严格 JSON 时它给 502（服务端不支持 json_object）或者
+    吐 2000 多字散文；换成分节文本就稳了——跟论文简报同一个思路。
+    """
+    today = datetime.now().strftime("%Y-%m-%d")
+    lines = [f"[{i}] {src['title']}\n{src['content']}\nURL: {src['url']}"
+             for i, src in enumerate(sources, 1)]
+    return (
+        f"今天是 {today}。你是研究助理。围绕下面这条资讯，只用给定资料写一份中文简报。\n"
+        f"资讯标题：{item.get('title')}\n中文标题：{item.get('title_zh') or '（无）'}\n"
+        f"已有摘要：{item.get('summary') or item.get('summary_zh') or '（无）'}\n\n"
+        "资料（方括号里的编号就是引用编号）：\n" + "\n\n".join(lines) + "\n\n"
+        "严格按下面的分节输出，每节以【】开头，不要写别的解释、不要用代码块：\n"
+        "【摘要】一句话结论\n"
+        "【事实】换行后每条一行，以 - 开头，句末标来源编号，如 [2]；写 3 到 6 条\n"
+        "【角度】资料里的不同说法或争议，每条一行 - 开头；没有就写「无」\n"
+        "【影响】为什么重要，一到两句\n"
+        "【未知】资料没覆盖或还不确定的，每条一行 - 开头；没有就写「无」\n"
+        "【引用】用到的资料编号，逗号分隔，如 1,2,3"
+    )
+
+
+_SECTION_KEYS = {"摘要": "summary", "事实": "facts", "角度": "angles",
+                 "影响": "impact", "未知": "unknowns", "引用": "citations"}
+
+
+def _parse_sections(text: str) -> dict:
+    """把【摘要】…【事实】… 解析成 brief dict。解析不出来返回空 dict。"""
+    txt = (text or "").strip()
+    if not txt:
+        return {}
+    marks = "|".join(_SECTION_KEYS)
+    parts = re.split(rf"[【\[]\s*({marks})\s*[】\]]", txt)
+    if len(parts) < 3:
+        return {}
+    out: dict = {"summary": "", "facts": [], "angles": [], "impact": "",
+                 "unknowns": [], "citations": []}
+    for i in range(1, len(parts) - 1, 2):
+        key = _SECTION_KEYS.get(parts[i].strip())
+        body = (parts[i + 1] or "").strip()
+        if not key or not body:
+            continue
+        if key in ("facts", "angles", "unknowns"):
+            items = []
+            for ln in body.splitlines():
+                ln = re.sub(r"^\s*[-*·•\d.、)）]+\s*", "", ln).strip()
+                if not ln or ln in ("无", "（无）", "(无)"):
+                    continue
+                items.append(ln)
+            out[key] = items[:6]
+        elif key == "citations":
+            out[key] = [int(x) for x in re.findall(r"\d+", body)][:10]
+        else:
+            out[key] = re.sub(r"\s+", " ", body.split("\n")[0]).strip()[:400]
+    if not out["summary"] and not out["facts"]:
+        return {}
+    return out
+
+
 def build_brief(item: dict, sources: list[dict], cfg: dict) -> dict:
     tr = dict(intel.llm_endpoint(cfg, "deepen"))
     tr["no_think"] = False  # 深挖默认开思考
+    if intel._local_url(tr.get("base_url") or ""):
+        # 本地端点不支持 response_format（实测 502），也不擅长严格 JSON：
+        # 改分节文本 + 自己解析，解析失败再退回 JSON 路子。
+        parsed = _parse_sections(intel.llm_text(
+            _local_prompt(item, sources), tr, max_tokens=1800, timeout=600,
+            kind="deepen"))
+        if parsed:
+            parsed["sources"] = sources
+            parsed["via"] = "local"
+            parsed["generated_at"] = datetime.now().isoformat(timespec="seconds")
+            parsed["title"] = item.get("title_zh") or item.get("title")
+            parsed["orig_title"] = item.get("title")
+            parsed["image"] = (item.get("image") or "").strip()
+            return parsed
+        intel.log("[deepen] 本地分节解析失败，退回 JSON 路子")
     today = datetime.now().strftime("%Y-%m-%d")
     lines = []
     for i, src in enumerate(sources, 1):

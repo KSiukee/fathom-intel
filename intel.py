@@ -1111,8 +1111,29 @@ def wait_warm(timeout: float = 90.0) -> bool:
     return bool(_WARM.get("ok"))
 
 
+def _json_plain(prompt: str, tr: dict, timeout: float, max_tokens: int,
+                kind: str) -> dict | None:
+    """不带 response_format 的 JSON 尝试（本地小模型通常靠这个）。"""
+    text = llm_text(prompt + "\n\n只输出 JSON，不要任何解释。", tr,
+                    max_tokens=max_tokens, timeout=timeout, kind=kind)
+    if not text:
+        return None
+    body = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
+    try:
+        return json.loads(body)
+    except ValueError:
+        pass
+    brace = body.find("{")
+    if brace < 0:
+        return None
+    try:
+        return json.JSONDecoder().raw_decode(body[brace:])[0]
+    except ValueError:
+        return None
+
+
 def llm_json(prompt: str, tr: dict, timeout: float = 300,
-             max_tokens: int = 2500, kind: str = "") -> dict | None:
+             max_tokens: int = 2500, kind: str = "", json_mode: bool = True) -> dict | None:
     base = (tr.get("base_url") or "").rstrip("/")
     if not base:
         return None
@@ -1152,6 +1173,13 @@ def llm_json(prompt: str, tr: dict, timeout: float = 300,
                     return json.JSONDecoder().raw_decode(text[brace:])[0]
                 except ValueError:
                     return None
+    except urllib.error.HTTPError as exc:
+        # 有的本地服务端不认 response_format（Strata 直接 502）。别静默失败：
+        # 去掉该字段、把「只输出 JSON」写进提示词，再试一次。
+        if json_mode and exc.code in (400, 404, 422, 500, 502, 503):
+            log(f"[llm_json] {base} 拒了 response_format（HTTP {exc.code}），改普通请求重试")
+            return _json_plain(prompt, tr, timeout, max_tokens, kind)
+        return None
     except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError):
         return None
 
