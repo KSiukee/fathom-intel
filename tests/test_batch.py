@@ -725,4 +725,19 @@ try:
 finally:
     _pp.PAPERS = _pp_dir
 
+# ── 守卫：界面里新加的按钮，class 必须真有样式规则
+# 踩过三次：.read / .paper-read / .paper-abs 只写了 class 名没写样式 → 变成浏览器默认灰块。
+import re as _re2
+_html = (Path(__file__).resolve().parent.parent / "web" / "index.html").read_text(encoding="utf-8")
+_style_m = _re2.search(r"(?s)<style[^>]*>(.*?)</style>", _html)
+_css = _style_m.group(1) if _style_m else ""
+_markup = _html[:_style_m.start()] + _html[_style_m.end():] if _style_m else _html
+_markup = _re2.sub(r"(?s)<script[^>]*>.*?</script>", "", _markup)   # JS 里的模板串不算
+_btn_classes = set()
+for _m in _re2.finditer(r'<button[^>]*class="([^"]+)"', _markup):
+    _btn_classes.update(_m.group(1).split())
+_allow = {"btn", "mini", "icon", "primary", "on"}     # 组合类，样式挂在别的选择器上
+_missing = sorted(c for c in _btn_classes - _allow if f".{c}" not in _css)
+ck("每个按钮 class 都有样式", not _missing, _missing)
+
 main()
