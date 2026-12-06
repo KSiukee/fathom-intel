@@ -841,4 +841,36 @@ ck("邮箱校验：不合法不覆盖", _oa.MAIL == "a@b.co", _oa.MAIL)
 _oa.set_mail("bad")
 ck("邮箱校验：没 @ 不改", _oa.MAIL == "a@b.co", _oa.MAIL)
 
+# ── OpenReview 评审：字段解包、分数解析、标题匹配、按 forum 取评审
+import openreview as _orr
+ck("v2 字段解包", _orr.val({"content": {"rating": {"value": 8}}}, "rating") == 8)
+ck("v1 裸值解包", _orr.val({"content": {"rating": 6}}, "rating") == 6)
+ck("分数解析带说明", _orr._num("8: accept, good paper") == 8.0, _orr._num("8: accept"))
+ck("分数解析纯数字", _orr._num("3") == 3.0)
+ck("分数解析不出来给 None", _orr._num("n/a") is None)
+ck("标题规范化", _orr._norm("Vision Transformers Need Registers!") == "vision transformers need registers")
+
+_notes = [
+    {"id": "F1", "forum": "F1", "invitations": ["ICLR.cc/2024/Conference/-/Submission"],
+     "content": {"title": {"value": "Vision Transformers Need Registers"},
+                 "venue": {"value": "ICLR 2024 oral"}}},
+    {"id": "R1", "forum": "F1", "invitations": ["ICLR.cc/2024/Conference/Submission1/-/Official_Review"],
+     "content": {"rating": {"value": "8: accept"}, "confidence": {"value": "4"},
+                 "strengths": {"value": "讲清楚了"}, "weaknesses": {"value": "代价是新 token"}}},
+    {"id": "R2", "forum": "F9", "invitations": ["ICLR.cc/2024/Conference/Submission9/-/Official_Review"],
+     "content": {"rating": {"value": "3: reject"}, "strengths": {"value": "别的论文"}}},
+]
+_orig_find = _orr.find
+try:
+    _orr.find = lambda title: {"forum": "F1", "venue": "ICLR 2024 oral", "notes": _notes}
+    _r = _orr.reviews("Vision Transformers Need Registers")
+    ck("按 forum 只取本篇评审", _r["count"] == 1, _r["count"])
+    ck("评分与均值", _r["avg"] == 8.0 and _r["high"] == 8.0, (_r["avg"], _r["high"]))
+    ck("标了可能不全", _r.get("partial") is True)
+    ck("带 OpenReview 链接", _r["url"].endswith("id=F1"), _r["url"])
+    _orr.find = lambda title: {"notes": _notes}
+    ck("找不到投稿时给清楚原因", _orr.reviews("x")["ok"] is False)
+finally:
+    _orr.find = _orig_find
+
 main()

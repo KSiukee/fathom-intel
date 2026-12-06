@@ -1,5 +1,50 @@
 # 更新日志
 
+## 0.37.0 — 2026-12-06
+
+论文栏加「评审」：把 **OpenReview 的公开同行评审**拉进抽屉。
+
+### 接口实况（先说清楚能做到什么）
+
+| 请求 | 结果 |
+|---|---|
+| `GET /notes?forum=X` | ❌ 403（要登录） |
+| `GET /notes?id=X` | ❌ 403 |
+| `GET /notes/search?term=…` | ✅ 能用，**返回完整评审正文** |
+| `openreview.net/forum?id=X` | ❌ 只有 4.7KB 空壳 HTML（客户端渲染） |
+
+所以只能走搜索：
+
+```
+按标题搜 note → 找到 invitation 以 /Submission 结尾、标题规范化相同的那些 → forum = 它的 id
+→ 搜索结果里 forum 相同、invitation 含 Review 的 note = 这篇的评审
+```
+
+**局限必须写在脸上**：搜索只返回"正文里含标题词"的评审，实测 ICLR 2024 oral 拿到 2/3 条。
+界面写「搜到 N 条，可能不全」，并提供「去 OpenReview 看」链接。
+
+### 展示什么
+
+```
+ICLR 2024 oral    均分 8   搜到 2 条，可能不全   [去 OpenReview 看]
+
+评审 1   评分 8   信心 4
+优点
+1. The paper identifies an important problem of heatmaps lacking spatial resolution…
+弱点
+1. The removal of these artifacts does come at the cost of new tokens…
+```
+
+- **venue 就是录用结果**（"ICLR 2024 oral" 比任何评分都直接）
+- 评分/信心/优点/弱点原文照搬，不做二次总结（评审的价值在原文措辞）
+- 30 天缓存（评审不会变）
+
+### 顺手修：drawer 里 id 丢了
+
+`/api/papers/detail` 的返回里**没有 id 字段**，所以简报/相关/评审三个页签传给接口的都是
+`id=undefined` —— 简报按钮其实是坏的，只是之前没人点过。`openPaper` 里补 `d.id = pid` 修好。
+
+
 ## 0.36.0 — 2026-12-06
 
 论文栏接上**开放学术数据源**：相关论文换 OpenAlex 口径，新增「找免费全文」。

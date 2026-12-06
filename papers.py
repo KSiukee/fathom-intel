@@ -366,6 +366,30 @@ def _related_arxiv(pid: str, limit: int = 6) -> dict:
     return {"ok": True, "cached": False, **blob}
 
 
+def reviews(pid: str, limit: int = 10) -> dict:
+    """这篇的 OpenReview 公开评审（30 天缓存）。"""
+    pid = _safe_id(pid)
+    cache_path = _dir() / f"{pid}.reviews.json"
+    cached = _read_json(cache_path, {})
+    if cached and (time.time() - float(cached.get("at") or 0) < 30 * 86400):
+        return {"cached": True, **cached}
+    item = _item_of(pid)
+    title = (item.get("title") or "").strip()
+    if not title:
+        title = (load_paper(pid).get("title") or "").strip()
+    if not title:
+        return {"ok": False, "error": "没有标题，查不了评审"}
+    try:
+        import openreview
+        res = openreview.reviews(title, limit=limit)
+    except Exception as exc:  # noqa: BLE001
+        res = {"ok": False, "error": f"{type(exc).__name__}：查评审失败"}
+    res["at"] = time.time()
+    res["title"] = title
+    _write_json(cache_path, res)
+    return {"cached": False, **res}
+
+
 def free_copy(doi: str, cfg: dict | None = None) -> dict:
     """查这篇有没有合法的免费全文（Unpaywall）。"""
     try:

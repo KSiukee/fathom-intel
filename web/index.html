@@ -358,6 +358,17 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
 
 .relacts{display:flex;gap:6px;align-items:center}
 .relacts .btn{min-width:auto;padding:4px 10px;font-size:12px}
+
+/* OpenReview 评审 */
+.revsum{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
+.revvenue{font-size:13px;color:var(--accent)}
+.revavg{font-size:13px}
+.revcard{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:10px}
+.revhead{font-size:13px;margin-bottom:6px;display:flex;gap:8px;align-items:center}
+.revbadge{background:rgba(140,180,255,.14);border-radius:6px;padding:1px 7px;font-size:12px}
+.revbadge2{background:rgba(255,255,255,.06);border-radius:6px;padding:1px 7px;font-size:12px;color:var(--weak)}
+.revlabel{font-size:12px;color:var(--weak);margin-top:6px}
+.revtext{font-size:13.5px;line-height:1.8;white-space:pre-wrap}
 </style>
 </head>
 <body>
@@ -1017,6 +1028,7 @@ async function openPaper(pid) {
   try { d = await (await fetch("/api/papers/detail?id=" + encodeURIComponent(pid))).json(); }
   catch (e) { d = { ok: false, error: String(e) }; }
   if (!d.ok) { body.innerHTML = `<div class="muted">取不到：${esc(d.error || "")}</div>`; return; }
+  d.id = d.id || pid;        // detail 返回里没有 id，简报/相关/评审都要用它
   state.paper = d;
   state.paperView = d.paras_zh ? "both" : "orig";
   renderPaper();
@@ -1036,6 +1048,7 @@ function renderPaper() {
       <button class="btn ${state.paperView === "zh" ? "primary" : ""}" data-pv="zh">译文</button>
       <button class="btn ${state.paperView === "brief" ? "primary" : ""}" data-pv="brief">简报</button>
       <button class="btn ${state.paperView === "related" ? "primary" : ""}" data-pv="related">相关论文</button>
+      <button class="btn ${state.paperView === "reviews" ? "primary" : ""}" data-pv="reviews">评审</button>
       <span class="spacer"></span>
       <span class="fhint" id="paperProg" style="margin:0">${d.has_html ? "" : "只有摘要（这篇没有 HTML 全文）"}${
         nZh ? ` · 已译 ${nZh}/${(d.paras || []).length} 段` : ""}</span>
@@ -1044,6 +1057,7 @@ function renderPaper() {
     </div>`;
   if (state.paperView === "brief") { renderPaperBrief(); return; }
   if (state.paperView === "related") { renderRelated(); return; }
+  if (state.paperView === "reviews") { renderReviews(); return; }
 
   const rows = d.has_html && (d.paras || []).length
     ? d.paras.map((p, i) => {
@@ -1074,6 +1088,7 @@ function renderPaperBrief() {
       <button class="btn" data-pv="orig">原文</button>
       <button class="btn primary" data-pv="brief">简报</button>
       <button class="btn" data-pv="related">相关论文</button>
+      <button class="btn" data-pv="reviews">评审</button>
       <span class="spacer"></span>
       <span class="fhint" id="briefProg" style="margin:0">${
         b ? `生成于 ${esc(b.at || "")} · ${esc(b.model || "")}` : ""}</span>
@@ -1131,6 +1146,7 @@ async function renderRelated() {
       <button class="btn" data-pv="orig">原文</button>
       <button class="btn" data-pv="brief">简报</button>
       <button class="btn primary" data-pv="related">相关论文</button>
+      <button class="btn" data-pv="reviews">评审</button>
       <span class="spacer"></span><span class="fhint" id="relProg" style="margin:0">检索中…</span>
     </div>`;
   body.innerHTML = head + `<div id="relBox" class="muted"><span class="spin"></span> 查 arXiv…</div>`;
@@ -1193,6 +1209,56 @@ async function renderRelated() {
       }
     };
   });
+}
+
+// ── OpenReview 评审（同行评审意见）──────────────────────────
+async function renderReviews() {
+  const d = state.paper || {};
+  const body = $("#drawerBody");
+  const head = `<div class="paperbar">
+      <button class="btn" data-pv="orig">原文</button>
+      <button class="btn" data-pv="brief">简报</button>
+      <button class="btn" data-pv="related">相关论文</button>
+      <button class="btn primary" data-pv="reviews">评审</button>
+      <span class="spacer"></span><span class="fhint" id="revProg" style="margin:0">查 OpenReview…</span>
+    </div>`;
+  body.innerHTML = head + `<div id="revBox" class="muted">正在找这篇的公开评审…</div>`;
+  body.querySelectorAll("[data-pv]").forEach((x) => {
+    x.onclick = () => { state.paperView = x.dataset.pv; renderPaper(); };
+  });
+  let r;
+  try { r = await (await fetch("/api/papers/reviews?id=" + encodeURIComponent(d.id))).json(); }
+  catch (e) { r = { ok: false, error: String(e) }; }
+  const box = $("#revBox");
+  const pr = $("#revProg");
+  if (!box) return;
+  if (pr) pr.textContent = "";
+  if (!r.ok) {
+    box.innerHTML = `<div class="muted">${esc(r.error || "没找到评审")}</div>
+      <div class="fhint" style="margin-top:8px">OpenReview 只收 ICLR / NeurIPS / ICML / TMLR 等会议期刊；
+      arXiv 预印本大多没有。</div>`;
+    return;
+  }
+  const stars = (v) => Number.isFinite(v) ? v : "—";
+  const card = (x, i) => `
+    <div class="revcard">
+      <div class="revhead">评审 ${i + 1}
+        <span class="revbadge">评分 ${stars(x.rating)}</span>
+        ${x.confidence != null ? `<span class="revbadge2">信心 ${stars(x.confidence)}</span>` : ""}
+      </div>
+      ${x.strengths ? `<div class="revlabel">优点</div><div class="revtext">${esc(x.strengths)}</div>` : ""}
+      ${x.weaknesses ? `<div class="revlabel">弱点</div><div class="revtext">${esc(x.weaknesses)}</div>` : ""}
+    </div>`;
+  box.className = "";
+  box.innerHTML = `
+    <div class="revsum">
+      <span class="revvenue">${esc(r.venue || "OpenReview")}</span>
+      ${r.avg != null ? `<span class="revavg">均分 ${r.avg}${r.low !== r.high ? `（${r.low}~${r.high}）` : ""}</span>` : ""}
+      <span class="fhint" style="margin:0">搜到 ${r.count} 条，可能不全</span>
+      <a class="btn" href="${esc(safeHref(r.url))}" target="_blank" rel="noopener">去 OpenReview 看</a>
+    </div>
+    <div class="fhint" style="margin:4px 0 10px">评审是会议审稿人写的公开意见，能看出这篇的可信度与争议点。</div>
+    ${(r.reviews || []).map(card).join("") || `<div class="muted">搜到了投稿，但没搜到评审正文</div>`}`;
 }
 
 async function startPaperFull(pid) {

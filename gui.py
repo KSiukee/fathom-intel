@@ -1171,6 +1171,14 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self.send_json({"ok": False, "error": str(exc)}, 400)
             return
+        if parsed.path == "/api/papers/reviews":
+            import papers as _papers
+            pid = urllib.parse.parse_qs(parsed.query).get("id", [""])[0]
+            try:
+                self.send_json(_papers.reviews(pid) if pid else {"ok": False, "error": "缺 id"})
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 400)
+            return
         if parsed.path == "/api/papers/oa":
             import papers as _papers
             doi = urllib.parse.parse_qs(parsed.query).get("doi", [""])[0]
