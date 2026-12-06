@@ -1176,6 +1176,7 @@ async function refresh() {
 const STAGE_MAP = {
   fetch:     { label: "抓取信源", lo: 3,  hi: 33 },
   prep:      { label: "整理条目", lo: 33, hi: 38 },
+  warm:      { label: "等本地模型就绪", lo: 38, hi: 38 },
   judge:     { label: "判读",     lo: 38, hi: 70 },
   translate: { label: "翻译",     lo: 70, hi: 95 },
   render:    { label: "渲染",     lo: 95, hi: 100 },
@@ -1205,7 +1206,8 @@ function renderProgress(st) {
   lastPct = pct;
   $("#progBar").style.width = pct + "%";
   const secs = runStart ? Math.round((Date.now() - runStart) / 1000) : 0;
-  const head = total > 0 ? `${s.label} ${done}/${total}` : s.label;
+  let head = total > 0 ? `${s.label} ${done}/${total}` : s.label;
+  if (st.note) head += ` · ${st.note}`;
   $("#meta").textContent = `${head} · ${pct}%` + (secs >= 3 ? ` · ${secs}s` : "");
 }
 

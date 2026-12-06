@@ -1027,7 +1027,7 @@ def run_pipeline(category: str = "") -> None:
     if STATE["running"]:
         return
     STATE.update(running=True, started=time.time(), error="", took=0.0,
-                 stage="", done=0, total=0, busy=False)
+                 stage="", done=0, total=0, busy=False, note="")
     try:
         try:
             ONBOARD_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -1061,7 +1061,9 @@ def run_pipeline(category: str = "") -> None:
             import argparse
             import intel
             intel.set_progress_hook(
-                lambda s, d, t: STATE.update(stage=s, done=d, total=t))
+                lambda s, d, t: STATE.update(
+                    stage=s, done=d, total=t,
+                    note=(f"已等 {d}s" if s == "warm" else "")))
             try:
                 code = intel.run_locked(argparse.Namespace(hours=0, no_translate=False,
                                                            no_judge=False,

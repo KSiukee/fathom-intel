@@ -1060,19 +1060,32 @@ def warm_llm_async(cfg: dict) -> bool:
                    "messages": [{"role": "user", "content": "hi"}]}
         if tr.get("no_think") and not is_deepseek(base, tr.get("model")):
             payload["chat_template_kwargs"] = {"enable_thinking": False}
-        req = urllib.request.Request(
-            base + "/chat/completions", data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json",
-                     "Authorization": "Bearer " + (tr.get("api_key") or "sk-local"),
-                     "User-Agent": UA})
-        try:
-            with urllib.request.urlopen(req, timeout=300) as resp:
-                resp.read()
-            _WARM["ok"] = True
-        except Exception as exc:  # noqa: BLE001
-            _WARM["ok"] = False
-            _WARM["err"] = f"{type(exc).__name__}: {exc}"
-            log(f"[warm] 预热失败：{_WARM['err']}")
+        body = json.dumps(payload).encode("utf-8")
+        # **重试**：模型加载期间端口根本没在听，第一次请求必然是 connection refused。
+        # 以前一次失败就放弃 → 整轮退回云端（实测冷启动就是这么漏掉的）。
+        # 现在按 2 秒间隔一直试到 deadline，醒来立刻返回。
+        deadline = _t.time() + 150.0
+        attempt = 0
+        while _t.time() < deadline:
+            attempt += 1
+            req = urllib.request.Request(
+                base + "/chat/completions", data=body,
+                headers={"Content-Type": "application/json",
+                         "Authorization": "Bearer " + (tr.get("api_key") or "sk-local"),
+                         "User-Agent": UA})
+            try:
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    resp.read()
+                _WARM["ok"] = True
+                _WARM["err"] = ""
+                log(f"[warm] 本地模型就绪（第 {attempt} 次探测，"
+                    f"{round(_t.time() - _WARM['at'])}s）")
+                return
+            except Exception as exc:  # noqa: BLE001
+                _WARM["err"] = f"{type(exc).__name__}: {exc}"
+                _t.sleep(2.0)
+        _WARM["ok"] = False
+        log(f"[warm] 150s 内没等到本地模型，本轮退回云端：{_WARM['err']}")
 
     _WARM.update(ok=False, err="")
     _WARM["thread"] = threading.Thread(target=run, daemon=True)
@@ -1086,8 +1099,15 @@ def wait_warm(timeout: float = 90.0) -> bool:
     if t is None:
         return False
     if t.is_alive():
+        # 这一段可能等几十秒（模型在加载）。必须上报阶段，否则界面停在「整理条目 1/1」，
+        # 看着就像那一步卡死了（实测冷启动就是 30 秒无反馈）。
+        import time as _t
+        t0 = _t.time()
         log(f"[warm] 等本地模型就绪（最多 {int(timeout)}s）…")
-        t.join(timeout)
+        while t.is_alive() and (_t.time() - t0) < timeout:
+            _stage("warm", int(_t.time() - t0), 0)
+            _t.sleep(1.0)
+        t.join(max(0.5, timeout - (_t.time() - t0)))
     return bool(_WARM.get("ok"))
 
 
@@ -1166,7 +1186,7 @@ def llm_messages(messages: list[dict], tr: dict, max_tokens: int = 2600,
 
 
 def llm_text(prompt: str, tr: dict, max_tokens: int = 1600, timeout: float = 300,
-             kind: str = "") -> str:
+             kind: str = "", extra: dict | None = None) -> str:
     """纯文本回答（不要求 JSON）；tr.no_think=False 时开思考。"""
     base = (tr.get("base_url") or "").rstrip("/")
     if not base:
@@ -1177,6 +1197,8 @@ def llm_text(prompt: str, tr: dict, max_tokens: int = 1600, timeout: float = 300
         "max_tokens": max_tokens,
         "messages": [{"role": "user", "content": prompt}],
     }
+    if extra:
+        payload.update(extra)
     if tr.get("no_think"):
         payload["chat_template_kwargs"] = {"enable_thinking": False}
     body = json.dumps(payload).encode("utf-8")
@@ -1251,7 +1273,8 @@ def _log_usage(data: dict, base: str, model: str, kind: str) -> None:
 
 
 def _post_chat(messages: list[dict], tr: dict, temperature: float = 0.2,
-               max_tokens: int = 2500, timeout: float = 300, kind: str = "") -> str:
+               max_tokens: int = 2500, timeout: float = 300, kind: str = "",
+               extra: dict | None = None) -> str:
     """发一次 chat/completions，返回正文。失败返回空串，由调用方决定怎么回退。
 
     故意不带 response_format=json_object：JSONL 多行不是合法 JSON 对象，开了会被拒或被包一层。
@@ -1265,6 +1288,8 @@ def _post_chat(messages: list[dict], tr: dict, temperature: float = 0.2,
         return ""      # 刚连不上过，直接走回退，不再逐批去撞
     payload = {"model": tr.get("model") or "local", "temperature": temperature,
                "max_tokens": max_tokens, "messages": messages}
+    if extra:
+        payload.update(extra)       # 调用方专用字段（如 reasoning_effort），不改全局行为
     if tr.get("no_think"):
         if is_deepseek(base, tr.get("model")):
             # DeepSeek 的 flash 是推理模型，思考 token 也计入 max_tokens：
@@ -1511,7 +1536,7 @@ def profile_prompt(prof: dict, today: str, rows: list[dict]) -> str:
 
 
 def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]], str]:
-    wait_warm(90)                     # 抓源已跑完，这时等模型醒；没预热过就是空操作
+    wait_warm(140)                    # 抓源已跑完，这时等模型醒；没预热过就是空操作
     """本地模型判时效/可信/是否新闻；结果缓存 7 天。失败时原样返回（不拦流程）。"""
     jcfg = cfg.get("judge", {})
     if not jcfg.get("enabled", True):
@@ -1737,7 +1762,7 @@ def tr_cache_prune() -> None:
 
 
 def maybe_translate(clusters: list[list[dict]], cfg: dict) -> tuple[dict[str, dict], str]:
-    wait_warm(60)
+    wait_warm(120)
     tr = resolve_key(cfg.get("translate", {}), cfg)
     if not tr.get("enabled", True):
         return {}, "翻译已关闭"

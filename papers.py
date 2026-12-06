@@ -334,9 +334,12 @@ def _translate_block(text: str, tr: dict) -> str:
     )
     # 用 _post_chat 而不是 llm_text：前者对 DeepSeek / 本地两套 thinking 参数都处理了，
     # 还会把 usage 记进账本（论文翻译花多少能看见）。
+    # 论文才要 low：实测盲评 low 40 分 vs off 30 分。但 low 会让推理占 token，
+    # 新闻那种短批量翻译用它会空回，所以只在这里按请求提升，不改服务端默认。
+    extra = {"reasoning_effort": "low"} if intel._local_url(tr.get("base_url") or "") else None
     return (intel._post_chat([{"role": "user", "content": prompt}], tr,
-                             temperature=0.2, max_tokens=2200, timeout=240,
-                             kind="paper-translate") or "").strip()
+                             temperature=0.2, max_tokens=2600, timeout=300,
+                             kind="paper-translate", extra=extra) or "").strip()
 
 
 def translate(pid: str, cfg: dict, scope: str = "abstract") -> dict:
