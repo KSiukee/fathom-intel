@@ -1359,6 +1359,46 @@ def _post_chat(messages: list[dict], tr: dict, temperature: float = 0.2,
         return ""
 
 
+def translate_paras(paras: list[str], tr: dict, kind: str = "read",
+                    batch: int = 8) -> list[str]:
+    """把正文段落逐段译成中文，返回等长数组（失败的位置是空串）。
+
+    和 translate_texts 的区别：那边输入是「标题+摘要」，字段固定 t/s；
+    正文段落可能上万字，所以按 batch 行一批发，用 s 字段，按 i 对位。
+    """
+    if not paras or not (tr.get("base_url") or "").strip():
+        return ["" for _ in paras]
+    if not batch or batch <= 0:
+        batch = len(paras)
+    timeout = float(tr.get("timeout", 180))
+    out = ["" for _ in paras]
+    head = ("你是翻译。把下面每行 JSON 的 s 翻译成自然、准确的简体中文；"
+            "专有名词、公司名、产品名、模型名保留英文；不要解释、不要增删内容。\n"
+            "输入（每行一个 JSON 对象）：\n")
+    tail = ("\n\n只输出同样格式的 JSONL：每行一个 JSON 对象，字段 i/s，"
+            "条数与输入一致、不许省略，不要数组、不要代码块、不要解释。")
+    for start in range(0, len(paras), batch):
+        chunk = paras[start:start + batch]
+        rows = [{"i": k, "s": (v or "")[:2000]} for k, v in enumerate(chunk)]
+        prompt = head + "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + tail
+        text = _post_chat([{"role": "user", "content": prompt}], tr,
+                          temperature=0.2, timeout=timeout, kind=kind,
+                          max_tokens=min(8000, max(1200, 400 * len(chunk))))
+        rows_out = parse_rows(text) if text else []
+        got = {}
+        for row in rows_out:
+            try:
+                k = int(row.get("i"))
+            except (TypeError, ValueError):
+                continue
+            val = (row.get("s") or row.get("t") or "").strip()
+            if 0 <= k < len(chunk) and val:
+                got[k] = val
+        for k, val in got.items():
+            out[start + k] = val
+    return out
+
+
 def parse_rows(text: str) -> list[dict]:
     """把模型回复抠成 [{...}]：优先 JSONL（每行一个对象），兼容 JSON 数组 /
     {"items":[...]} / 代码围栏 / 前后废话。坏行只丢那一行，不整批失败。"""

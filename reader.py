@@ -117,22 +117,51 @@ class _Extractor(HTMLParser):
             self.blocks.append(text)
 
 
+# 这几个段 Python 的 ipaddress 会算成 is_private，但它们**不是内网**：
+# 2001::/23 = IETF 协议分配（含 Teredo 2001::/32）；64:ff9b::/96 = NAT64。
+# 实测踩过：newrepublic.com 解析出 2001::67e2:f663（Teredo），整个域名被误判成内网，
+# 同一个链接有时能读有时读不了（取决于 DNS 这次给不给 AAAA 记录）。
+_SKIP_NETS = (ipaddress.ip_network("2001::/23"), ipaddress.ip_network("64:ff9b::/96"))
+
+
+def _ip_ok(ip) -> bool:
+    """这个地址能不能直连：不是本机 / 内网 / 保留 / 组播。
+
+    协议分配段（Teredo 等）算"可直连"——它们不是内网，不该因为解析到它就拦住整个域名；
+    真连不上是另一回事（连接会失败）。
+    """
+    for net in _SKIP_NETS:
+        if ip.version == net.version and ip in net:
+            return True
+    # 100.64/10 是运营商级 NAT 段：不是"公网"，但 is_private 也不认它，单独挡
+    if ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10"):
+        return False
+    return not (ip.is_private or ip.is_loopback or ip.is_link_local
+                or ip.is_reserved or ip.is_multicast or ip.is_unspecified)
+
+
 def _safe_host(host: str) -> bool:
-    """只让公网地址出去：挡掉 localhost / 内网 / 保留段（防 SSRF）。"""
+    """只让公网地址出去：挡掉 localhost / 内网 / 保留段（防 SSRF）。
+
+    判定口径：**一个可用地址就够了**；只要出现真正的内网/本机地址就整条拒绝
+    （防域名同时解析到公网和内网的名字）。
+    """
     if not host:
         return False
     try:
         infos = socket.getaddrinfo(host, None)
     except OSError:
         return False
+    usable = False
     for info in infos:
         try:
             ip = ipaddress.ip_address(info[4][0])
         except ValueError:
             return False
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+        if not _ip_ok(ip):
             return False
-    return True
+        usable = True
+    return usable
 
 
 def _decode(raw: bytes, ctype: str) -> str:

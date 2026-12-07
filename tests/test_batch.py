@@ -873,4 +873,31 @@ try:
 finally:
     _orr.find = _orig_find
 
+# ── 读原文的段落翻译：按 i 对位、缺的留空、不让整批失败
+_orig_post = _it2._post_chat
+try:
+    _it2._post_chat = lambda *a, **k: '{"i":0,"s":"第一段译文"}\n{"i":2,"s":"第三段译文"}'
+    _zh = _it2.translate_paras(["a", "b", "c"], {"base_url": "http://x/v1", "batch": 3})
+    ck("段落翻译按 i 对位", _zh == ["第一段译文", "", "第三段译文"], _zh)
+    _it2._post_chat = lambda *a, **k: ""
+    ck("模型空回复时全留空、不抛异常",
+       _it2.translate_paras(["a", "b"], {"base_url": "http://x/v1"}) == ["", ""])
+    _it2._post_chat = lambda *a, **k: '{"i":"坏","s":"x"}\n{"i":1,"s":"第二段"}'
+    ck("坏行只丢那一行", _it2.translate_paras(["a", "b"], {"base_url": "http://x/v1"}) == ["", "第二段"])
+    ck("没端点直接返回空数组",
+       _it2.translate_paras(["a"], {}) == [""])
+finally:
+    _it2._post_chat = _orig_post
+
+# ── 读原文的 SSRF 护栏：内网必挡，协议分配段（Teredo）不该连坐
+import ipaddress as _ipa
+import reader as _reader
+ck("本机地址挡掉", _reader._ip_ok(_ipa.ip_address("127.0.0.1")) is False)
+ck("内网挡掉", _reader._ip_ok(_ipa.ip_address("192.168.1.1")) is False)
+ck("IPv6 回环挡掉", _reader._ip_ok(_ipa.ip_address("::1")) is False)
+ck("链路本地挡掉", _reader._ip_ok(_ipa.ip_address("fe80::1")) is False)
+ck("运营商 NAT 段挡掉", _reader._ip_ok(_ipa.ip_address("100.64.0.1")) is False)
+ck("公网放行", _reader._ip_ok(_ipa.ip_address("45.77.186.255")) is True)
+ck("Teredo 不连坐（实测踩过）", _reader._ip_ok(_ipa.ip_address("2001::67e2:f663")) is True)
+
 main()

@@ -371,6 +371,11 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
 .revtext{font-size:13.5px;line-height:1.8;white-space:pre-wrap}
 
 .pick-why{display:block;margin:2px 0 0 18px;font-size:11px;color:var(--weak)}
+
+/* 读原文：中英对照 */
+.pair{margin:0 0 14px}
+.pair .en{margin:0 0 4px;color:var(--weak);font-size:13px;line-height:1.7}
+.pair .zh{margin:0;font-size:14.5px;line-height:1.85}
 </style>
 </head>
 <body>
@@ -1343,11 +1348,75 @@ async function openRead(url, title) {
       <div style="margin-top:10px"><a class="btn" href="${esc(safeHref(url))}" target="_blank" rel="noopener">在浏览器打开</a></div>`;
     return;
   }
-  const paras = (r.paras || []).map((pp) => `<p>${esc(pp)}</p>`).join("");
-  body.innerHTML = `<div class="readwrap">${paras}</div>
-    <div class="fhint" style="margin-top:12px">${esc(r.site || "")} · ${r.chars || 0} 字 ·
-      <a href="${esc(safeHref(url))}" target="_blank" rel="noopener">看原文</a></div>`;
-  body.scrollTop = 0;
+  // 先出原文，再自动翻；译文是逐段对齐的，所以默认给「对照」
+  state.read = { url, title, paras: r.paras || [], zh: null, view: "both", meta: r };
+  renderRead();
+  translateRead();
+}
+
+function renderRead() {
+  const body = $("#drawerBody");
+  const st = state.read || {};
+  const paras = st.paras || [], zh = st.zh || [];
+  const view = st.view || "both";
+  const bar = `<div class="paperbar">
+      <button class="btn ${view === "orig" ? "primary" : ""}" data-rv="orig">原文</button>
+      ${zh.length ? `<button class="btn ${view === "both" ? "primary" : ""}" data-rv="both">对照</button>
+        <button class="btn ${view === "zh" ? "primary" : ""}" data-rv="zh">译文</button>` : ""}
+      <span class="spacer"></span>
+      <span class="fhint" id="readProg" style="margin:0">${
+        zh.length ? `${zh.filter(Boolean).length}/${paras.length} 段已译`
+                  : (st.err ? esc(st.err) : "翻译中…")}</span>
+      ${zh.length || st.err ? `<button class="btn" id="readRetry">${zh.length ? "重翻" : "重试翻译"}</button>` : ""}
+    </div>`;
+  let html = "";
+  if (view === "orig") {
+    html = paras.map((pp) => `<p>${esc(pp)}</p>`).join("");
+  } else if (view === "zh") {
+    html = paras.map((pp, i) => `<p>${esc(zh[i] || "（这段没译出来）")}</p>`).join("");
+  } else {
+    html = paras.map((pp, i) => `<div class="pair">
+        <p class="en">${esc(pp)}</p>
+        ${zh[i] ? `<p class="zh">${esc(zh[i])}</p>` : ""}</div>`).join("");
+  }
+  body.innerHTML = bar + `<div class="readwrap">${html}</div>
+    <div class="fhint" style="margin-top:12px">${esc((st.meta || {}).site || "")} ·
+      ${(st.meta || {}).chars || 0} 字 ·
+      <a href="${esc(safeHref(st.url || ""))}" target="_blank" rel="noopener">看原文</a></div>`;
+  body.querySelectorAll("[data-rv]").forEach((b) => {
+    b.onclick = () => { state.read.view = b.dataset.rv; renderRead(); };
+  });
+  const rt = $("#readRetry");
+  if (rt) rt.onclick = () => translateRead(true);
+  $("#drawer").classList.add("on");
+}
+
+async function translateRead(force) {
+  const st = state.read;
+  if (!st) return;
+  const prog = () => $("#readProg");
+  if (prog()) prog().textContent = "翻译中…";
+  let r;
+  try {
+    r = await (await fetch("/api/read/translate", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: st.url, paras: st.paras, force: !!force }) })).json();
+  } catch (e) { r = { ok: false, error: String(e) }; }
+  if (!state.read || state.read.url !== st.url) return;      // 期间又点了别的
+  if (!r.ok) {
+    state.read.err = r.error || "翻译失败";
+    state.read.zh = null;
+    renderRead();
+    return;
+  }
+  state.read.err = "";
+  state.read.zh = r.zh || [];
+  state.read.view = "both";
+  renderRead();
+  if ($("#readProg")) {
+    $("#readProg").textContent = `${(r.hit || 0)}/${r.total || (st.paras || []).length} 段已译`
+      + (r.secs ? ` · ${r.secs}s` : "") + (r.cached ? " · 缓存" : "");
+  }
 }
 
 function esc(s) {
@@ -1443,6 +1512,7 @@ function closeDrawer() {
   state.sel = -1;
   state.paper = null;
   state.paperView = "orig";
+  state.read = null;
   clearInterval(state.briefTimer);
   state.briefTimer = null;
 }

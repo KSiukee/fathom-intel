@@ -1562,6 +1562,75 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(_papers.translate_abstracts([str(x) for x in ids][:60],
                                                        load_config()))
             return
+        if self.path == "/api/read/translate":
+            # 「读」的正文翻译：**按段落内容哈希**缓存。
+            # 按整篇比对太脆——同一页两次抓取的段落集合会变（广告/推荐位），
+            # 整篇不一致就整篇重翻，白花钱。按段落存，新段落才翻。
+            import hashlib
+            import json as _json
+            import intel as _intel
+            try:
+                payload = _json.loads(self._body().decode("utf-8") or "{}")
+            except ValueError:
+                payload = {}
+            url = str(payload.get("url") or "")
+            paras = [str(x) for x in (payload.get("paras") or [])][:80]
+            if not url or not paras:
+                self.send_json({"ok": False, "error": "缺 url 或正文"}, 400)
+                return
+
+            def h(t: str) -> str:
+                return hashlib.sha1(t.encode("utf-8")).hexdigest()[:16]
+
+            cache_dir = DATA / "read_zh"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            key = hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
+            cache_file = cache_dir / f"{key}.json"
+            mapping: dict = {}
+            if cache_file.exists():
+                try:
+                    mapping = (_json.loads(cache_file.read_text(encoding="utf-8"))
+                               .get("map") or {})
+                except (OSError, ValueError):
+                    mapping = {}
+            if payload.get("force"):
+                mapping = {}
+
+            zh = [mapping.get(h(p), "") for p in paras]
+            miss = [i for i, p in enumerate(paras) if not zh[i]]
+            if not miss:
+                self.send_json({"ok": True, "cached": True, "zh": zh,
+                                "hit": len(paras), "total": len(paras), "secs": 0})
+                return
+
+            cfg = load_config()
+            tr = _intel.llm_endpoint(cfg, "translate")
+            t0 = time.time()
+            try:
+                got = _intel.translate_paras([paras[i] for i in miss], tr, kind="read")
+            except Exception as exc:  # noqa: BLE001
+                self.send_json({"ok": False, "error": f"{type(exc).__name__}：{exc}"})
+                return
+            for i, val in zip(miss, got):
+                if val:
+                    zh[i] = val
+                    mapping[h(paras[i])] = val
+            hit = sum(1 for x in zh if x)
+            if not hit:
+                self.send_json({"ok": False,
+                                "error": "翻译没出结果（本地模型没启动，或端点连不上）"})
+                return
+            try:
+                cache_file.write_text(_json.dumps({"url": url, "map": mapping,
+                                                   "at": time.time()},
+                                                  ensure_ascii=False),
+                                      encoding="utf-8")
+            except OSError:
+                pass
+            self.send_json({"ok": True, "cached": False, "zh": zh, "hit": hit,
+                            "total": len(paras), "new": len(miss),
+                            "secs": round(time.time() - t0, 1)})
+            return
         if self.path == "/api/papers/brief":
             import papers as _papers
             try:
