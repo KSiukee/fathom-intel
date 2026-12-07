@@ -175,7 +175,7 @@ _r = _lt.available({"moss": {}})
 ck("离线没开时不可用", _r[0] is False and "未开启" in _r[1], _r)
 _r2 = _lt.available({"moss": {"offline": True}})
 ck("返回 (bool, 原因) 结构", isinstance(_r2, tuple) and isinstance(_r2[0], bool) and isinstance(_r2[1], str), _r2)
-ck("中文路径必须被识别出来", _lt._is_ascii(Path("C:/a/b")) is True and _lt._is_ascii(Path("D:/情报台")) is False)
+ck("中文路径必须被识别出来", _lt._is_ascii(Path("C:/a/b")) is True and _lt._is_ascii(Path("D:/中文目录")) is False)  # sanitize-allow
 ck("摆渡目录是纯 ASCII", _lt._is_ascii(_lt.STAGE), str(_lt.STAGE))
 
 raise SystemExit(1 if FAIL else 0)

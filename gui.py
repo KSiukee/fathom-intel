@@ -4,7 +4,7 @@
 
 启动：双击 启动情报台.vbs（无控制台），或 python gui.py
   - 内置一个本地 HTTP 服务（默认 127.0.0.1:5360）
-  - 页面是研墨风格的暖纸色，左栏日期 / 中栏情报卡 / 右栏统计
+  - 页面是暖纸色，左栏日期 / 中栏情报卡 / 右栏统计
   - 「抓取」按钮在后台跑 intel.py，跑完自动刷新
 """
 from __future__ import annotations
@@ -2098,10 +2098,14 @@ def open_window(url: str) -> None:
     也**不要**给独立的 --user-data-dir：空白配置会让 Edge 弹「登录/同步你的浏览数据」，
     对用户是纯打扰。共用默认配置反而安静（本来就已经登录了）。
     """
-    candidates = [
-        Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
-        Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
-    ]
+    import os
+    candidates = []
+    env = os.environ.get("EDGE_PATH", "").strip()
+    if env:
+        candidates.append(Path(env))
+    # 常见安装位置（也可用 EDGE_PATH 指向别处）
+    for base in (r"C:\Program Files (x86)", r"C:\Program Files"):  # sanitize-allow
+        candidates.append(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe")
     for exe in candidates:
         if exe.exists():
             subprocess.Popen([

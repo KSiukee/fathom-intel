@@ -43,7 +43,7 @@ ck("未知工具被拒", agent.execute("drop_database", {}, {}).get("ok") is Fal
 ck("缺参数不崩", isinstance(agent.execute("spend", {}, {}), dict))
 
 print("\n[2.5] URL 白名单（注入防线）")
-for bad, why in [("file:///C:/Windows/win.ini", "file"),
+for bad, why in [("file:///C:/Windows/win.ini", "file"),  # sanitize-allow
                  ("http://127.0.0.1:5360/api/settings", "本机"),
                  ("http://localhost:8099/v1", "localhost"),
                  ("http://192.168.1.1/feed", "内网"),
@@ -55,8 +55,8 @@ for bad, why in [("file:///C:/Windows/win.ini", "file"),
 ck("放行公网 https", agent._safe_url("https://www.theverge.com/rss/index.xml")[0] is True)
 ck("放行公网 http", agent._safe_url("http://example.com/feed")[0] is True)
 # 探针也要真的拦：file:// 不该走进 http_get
-ck("probe 拦 file://", agent.probe_source("file:///C:/x").get("ok") is False,
-   agent.probe_source("file:///C:/x"))
+ck("probe 拦 file://", agent.probe_source("file:///C:/x").get("ok") is False,  # sanitize-allow
+   agent.probe_source("file:///C:/x"))  # sanitize-allow
 
 print("\n[3] 信源探测（打桩）")
 orig_get = intel.http_get

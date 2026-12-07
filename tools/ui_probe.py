@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+from pathlib import Path
 import socket
 import struct
 import subprocess
@@ -19,7 +20,22 @@ import tempfile
 import time
 import urllib.request
 
-EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+def _find_edge() -> str:
+    """找 Edge：环境变量 EDGE_PATH 优先，其次常见安装位置。"""
+    import os
+    env = os.environ.get("EDGE_PATH", "").strip()
+    if env and Path(env).exists():
+        return env
+    for cand in (
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",  # sanitize-allow
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",  # sanitize-allow
+    ):
+        if Path(cand).exists():
+            return cand
+    return "msedge"
+
+
+EDGE = _find_edge()
 
 
 class CDP:

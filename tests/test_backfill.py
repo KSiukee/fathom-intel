@@ -29,7 +29,7 @@ def ck(name, cond, detail=""):
 
 print("[0.2] cid 白名单（不校验 = 任意文件删除/读取）")
 for bad in ("../../config", "../../../etc/passwd", "..\\..\\config",
-            "C:\\Windows\\win.ini", "", "zzzz", "0123456789AB"):
+            "C:\\Windows\\win.ini", "", "zzzz", "0123456789AB"):  # sanitize-allow
     ck(f"拦 {bad!r}", intel.safe_cid(bad) == "", intel.safe_cid(bad))
 ck("放行正常 cid", intel.safe_cid("765d53296388") == "765d53296388")
 import deepen as _dv

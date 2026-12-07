@@ -1,6 +1,6 @@
 # Fathom · 个人情报简报
 
-> 软件名 **Fathom**（曾用名「见微」）；目录仍是 `情报台`。当前版本 **0.46.1**，更新见 [CHANGELOG.md](CHANGELOG.md)。
+> 软件名 **Fathom**（曾用名「见微」）；目录仍是 `情报台`。当前版本 **0.46.2**，更新见 [CHANGELOG.md](CHANGELOG.md)。
 >
 > [English](README.en.md) · [贡献指南](CONTRIBUTING.md)
 
@@ -105,14 +105,15 @@ python gui.py                   # 只起界面
 
 `sources.json` 里每条：`name / kind(rss|hn|arxiv|github|search) / url / tier(1一手 2媒体 3社区) / lang`。
 `search` 类型用 DeepSeek 原生搜索 `POST {base}/v1/tools/search`（纯 HTTP，不跑模型），
-key 依次取：环境变量 `DEEPSEEK_API_KEY` → `config.json` 的 `search.api_key` → `~/.jiyi/settings.json`。
+key 依次取：环境变量 `DEEPSEEK_API_KEY` → `config.json` 的 `search.api_key` → 本机设置文件
+`~/.fathom/settings.json`（可用 `FATHOM_SETTINGS` 指向别处）。
 
 **没日期的搜索结果会被丢掉**——搜索接口对老文章不给日期，留着会把旧闻当新闻。
 
 ## 定时（可选）
 
 任务计划程序里建一个每天 8:00 的任务，动作：
-`pythonw.exe D:\deepseek-files\情报台\intel.py`
+`pythonw.exe <项目目录>\intel.py`
 （只生成简报文件，不弹界面；界面下次打开会读到新数据。）
 
 ## License

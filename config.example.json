@@ -48,8 +48,8 @@
     "fallback": true
   },
   "local_model": {
-    "exe": "C:/path/to/llama-server.exe",
-    "model": "C:/path/to/model.gguf",
+    "exe": "llama-server.exe",
+    "model": "model.gguf",
     "port": 8099,
     "ctx": 262144,
     "ngl": 99,

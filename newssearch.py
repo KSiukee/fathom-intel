@@ -34,7 +34,7 @@ TTL = 1800                      # 30 分钟：同一板块反复点不再花钱
 
 CST = timezone(timedelta(hours=8))
 
-# 分主题桶查询（照「继忆」助手的做法：一个桶一条查询，比一句「今日国内新闻」准得多）
+# 分主题桶查询：一个桶一条查询，比一句「今日国内新闻」准得多
 # 实测：2 条泛查询过滤后可用 8/7 条；5 个分桶查询可用 3/3/7/7/6 条，且题材更分明。
 # 代价：多 3 次搜索 ≈ +¥0.015。
 # 默认标签（用户可在 设置 → 资讯 里改成自己关心的，例如 娱乐圈 / 养生 / 足球）
@@ -580,7 +580,7 @@ def fetch(cfg: dict, scope: str = "domestic", force: bool = False,
 
     key, base = intel.load_search_key(cfg)
     if not key:
-        return {"ok": False, "error": "没有搜索 key（config / 环境变量 / 继忆的设置都没有）"}
+        return {"ok": False, "error": "没有搜索 key（config / 环境变量 / 本机设置文件都没有）"}
 
     day = _today()
     items: list[dict] = []

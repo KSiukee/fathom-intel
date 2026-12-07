@@ -4,7 +4,7 @@
 跑法：`python tests/test_batch.py`（退出码 0 = 全过）
 不联网、不碰真库：_post_chat / online_endpoint 全打桩，DATA_DIR 指临时目录。
 
-守的是什么（#16 那次的病根）：
+守的是什么（当时那次的病根）：
 判和译原来都**按返回顺序对位**，`i` 字段发出去了却从没读回来。6 条一批时看不出来，
 78 条一批时只要模型漏一条或换个顺序，它之后全部错位——`credible`/`why` 安到别的
 文章头上，而且缺口补漏抓不到（索引都被填满了），是**静默数据污染**。
@@ -154,7 +154,7 @@ def t_judge_missing():
 
 # ---------------------------------------------------------------- 5 云端回退
 def t_judge_fallback():
-    print("[5] 坑#1：本地没解出 → 必须回退云端，不许静默空")
+    print("[5] 坑：本地没解出 → 必须回退云端，不许静默空")
     intel.DATA_DIR = Path(tempfile.mkdtemp(prefix="fathom_t5_"))
     groups = [[mk_item(n)] for n in range(4)]
     intel.online_endpoint = lambda cfg, **kw: {"base_url": "http://stub/v1",
@@ -330,7 +330,7 @@ def main():
 
 
 
-# ── 翻译缓存（#14 成本）：同一条不重翻，改过标题就重翻
+# ── 翻译缓存：同一条不重翻，改过标题就重翻
 import tempfile as _tf
 from pathlib import Path as _P
 _tmp = _P(_tf.mkdtemp(prefix="fathom_tr_"))
@@ -349,7 +349,7 @@ finally:
     intel.DATA_DIR = _old_dir
 
 
-# ── #14：第二轮翻译应当**一次调用都不发**（命中缓存）
+# ── 第二轮翻译应当**一次调用都不发**（命中缓存）
 _tmp2 = _P(_tf.mkdtemp(prefix="fathom_tr2_"))
 _old2 = intel.DATA_DIR
 intel.DATA_DIR = _tmp2
@@ -376,7 +376,7 @@ try:
 finally:
     intel.DATA_DIR = _old2
 
-# ── #33 头-中-尾采样
+# ── 头-中-尾采样
 _short = "一句话"
 ck("短文本原样返回", intel.sample_text(_short, 320) == _short)
 _long = "开头。" + "中间。" * 80 + "结论在这里。"
@@ -386,7 +386,7 @@ ck("采样保住结论（这正是 [:N] 会丢的）", "结论在这里" in _s, 
 ck("采样有省略标记", " … " in _s)
 ck("预算极小不崩", len(intel.sample_text(_long, 50)) == 50)
 
-# ── #32 分类软配额
+# ── 分类软配额
 def _mk(src, n=1):
     return [{"source": src, "title": f"{src}{i}", "url": f"https://x/{src}/{i}",
              "summary": "s", "tier": 2, "published": "2026-12-04", "ts": 1764800000,
@@ -414,7 +414,7 @@ ck("单类有货时补满到上限", len(_p2) == 10, len(_p2))
 print()
 print(f"FAILED {len(FAIL)}: {FAIL}" if FAIL else "ALL PASS")
 
-# ── #36 标题级垃圾过滤
+# ── 标题级垃圾过滤
 ck("汇总体挡掉", intel.is_junk_title("本周 AI 圈发生了这些事"))
 ck("盘点体挡掉", intel.is_junk_title("2026 年十大开源项目盘点"))
 ck("购物指南挡掉", intel.is_junk_title("双十一相机购物指南"))
@@ -424,7 +424,7 @@ ck("正常新闻不误伤(带数字)", not intel.is_junk_title("英伟达 Q4 营
 ck("空标题不炸", not intel.is_junk_title(""))
 ck("自定义规则生效", intel.is_junk_title("广告：买它", [r"^广告"]))
 
-# ── #35 数字一致性
+# ── 数字一致性
 _g = [{"title": "英伟达营收 350 亿", "summary": "同比增长 40%", "url": "u", "ts": 1}]
 ck("原文有的数字不报", intel.fig_check_group(_g, "营收 350 亿", "") == [])
 ck("编出来的数字被抓", intel.fig_check_group(_g, "营收 900 亿", "") == ["900亿"])
@@ -436,7 +436,7 @@ _n = intel.fig_check_groups([_g], {"u": {"s": "增长 777%"}})
 ck("批量标记命中 1 条", _n == 1, _n)
 ck("标记挂在 lead 上", _g[0].get("fig_warn") == ["777%"], _g[0].get("fig_warn"))
 
-# ── #37 RSS
+# ── RSS
 _xml = intel.render_feed("2026-12-04", [{"url": "https://a.com/x", "title": "T<b>", "summary": "S",
                                          "ts": 1764800000, "cid": "abc"}] if False else
                          [[{"url": "https://a.com/x", "title": "T<b>", "summary": "S",
@@ -452,7 +452,7 @@ except Exception as _e:
 ck("feed 是合法 XML 且有一个 item", _ok)
 ck("feed 转义了尖括号", "&lt;b&gt;" in _xml and "<b>" not in _xml)
 
-# ── #35 数字核对：**拿真实误报当用例**（2026-12-04 首版 5/5 全误报，重写后钉住）
+# ── 数字核对：**拿真实误报当用例**（首版 5/5 全误报，重写后钉住）
 _FIG_CASES = [
     ("11 月", "November 2026", 0),          # 月份：翻译对了，不是编
     ("250 万美元", "$2.5 million", 0),      # 万/million 换算
@@ -470,7 +470,7 @@ for _why, _src, _want in _FIG_CASES:
 ck("标签用原文形态", intel.fig_check_group(
     [{"title": "T", "summary": "$3B"}], "300 亿", "") == ["300亿"])
 
-# ── #39 同稿识别（通讯社复制稿不算多源佐证）
+# ── 同稿识别（通讯社复制稿不算多源佐证）
 _AP = ("NVIDIA today announced its next-generation Blackwell Ultra GPU, claiming a 40% "
        "improvement in training throughput over the previous generation. The company said "
        "the chips will ship in the third quarter, with major cloud providers committing to "
@@ -492,7 +492,7 @@ ck("摘要太短不硬判", intel.wire_dupes([{"summary": "短"}, {"summary": "�
 ck("单条组不报", intel.wire_dupes([_WIRE[0]]) == set())
 ck("完全不同的两条不误标", intel.wire_dupes([_WIRE[0], _WIRE[3]]) == set())
 
-# ── #34 Profiles：判读标准从代码搬到 profiles/<id>/*.md
+# ── Profiles：判读标准从代码搬到 profiles/<id>/*.md
 _P = intel.load_profiles()
 ck("读到 tech-news", "tech-news" in _P, list(_P))
 ck("读到 photo-gear", "photo-gear" in _P, list(_P))
@@ -517,7 +517,7 @@ ck("后面跟字母仍是单位（41MP）", intel.fig_check_group(
 ck("差 10 倍照样抓（$4B vs 4 亿）", intel.fig_check_group(
     [{"title": "T", "summary": "$4B"}], "4 亿", "") != [])
 
-# ── #38 域名冷却（连续失败就别再撞）
+# ── 域名冷却（连续失败就别再撞）
 import tempfile as _tf2
 from pathlib import Path as _P2
 _cd_tmp = _P2(_tf2.mkdtemp(prefix="fathom_cd_"))

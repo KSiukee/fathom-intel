@@ -552,9 +552,9 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
 
             <div class="fgrp">本地模型（翻译 / 判别 / 深挖）</div>
             <div class="frow"><span class="flab">llama-server</span>
-              <span class="fctl"><input id="lmExe" placeholder="D:/…/llama-server.exe"></span></div>
+              <span class="fctl"><input id="lmExe" placeholder="D:/…/llama-server.exe"></span></div>  <!-- sanitize-allow -->
             <div class="frow"><span class="flab">模型文件</span>
-              <span class="fctl"><input id="lmModel" placeholder="D:/…/*.gguf"></span></div>
+              <span class="fctl"><input id="lmModel" placeholder="D:/…/*.gguf"></span></div>  <!-- sanitize-allow -->
             <div class="frow"><span class="flab">端口</span>
               <span class="fctl"><input id="lmPort" type="number"></span></div>
             <div class="frow"><span class="flab">上下文</span>
@@ -1844,7 +1844,7 @@ async function translateRead(force) {
 }
 
 function esc(s) {
-  return String(s == null ? "" : s).replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#x27;" }[m]));
 }
 // 只放行 http/https：esc 挡不住 javascript: —— 恶意 RSS 给个 javascript: 链接，
 // 点一下就带着 127.0.0.1:5360 这个 origin 的权限跑脚本（能调本地 API）。
@@ -2394,9 +2394,9 @@ $("#openSettings").onclick = async () => {
   $("#mossKey").value = "";
   $("#mossKey").placeholder = moss.api_key ? moss.api_key : "（未配置）";
   const srcMap = { config: "设置里保存的", env: "环境变量 DEEPSEEK_API_KEY",
-                   jiyi: "⚠ 继忆的 ~/.jiyi/settings.json（不是本程序配的）" };
+                   settings: "本机设置文件（不是这个 config.json 里配的）" };
   $("#keySrc").textContent = srcMap[cfg._key_source] || "未配置";
-  $("#keySrc").style.color = cfg._key_source === "jiyi" ? "var(--danger)" : "";
+  $("#keySrc").style.color = ["settings"].includes(cfg._key_source) ? "var(--danger)" : "";
   $("#mossCount").value = moss.day_count || 6;
   $("#mossOffline").checked = !!moss.offline;
   const pp = cfg.papers || {};
@@ -2610,7 +2610,7 @@ let pingTimer = null, pingFails = 0;
 function showExited() {
   document.body.innerHTML =
     "<div style='display:flex;height:100vh;align-items:center;justify-content:center;" +
-    "font:15px system-ui;color:#888'>后台服务已退出，可以关掉这个窗口了</div>";
+    "font:15px system-ui;color:gray'>后台服务已退出，可以关掉这个窗口了</div>";
 }
 function startPing() {
   if (pingTimer) return;

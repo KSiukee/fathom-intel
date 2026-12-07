@@ -347,10 +347,41 @@ def http_post_json(url: str, body: dict, headers: dict | None = None,
         return json.loads(resp.read().decode("utf-8", "replace"))
 
 
+def settings_file() -> Path:
+    """本机设置文件的位置。
+
+    默认 `~/.fathom/settings.json`；可用环境变量 `FATHOM_SETTINGS` 覆盖。
+    也可以设 `FATHOM_SETTINGS_LEGACY` 指一个老位置（迁移过渡用）。
+    """
+    import os
+    env = os.environ.get("FATHOM_SETTINGS", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return Path.home() / ".fathom" / "settings.json"
+
+
+def _settings_key() -> str:
+    """从设置文件里读 api_key（读不到就当没有，不抛）。"""
+    import os
+    candidates = [settings_file()]
+    legacy = os.environ.get("FATHOM_SETTINGS_LEGACY", "").strip()
+    if legacy:                      # 可选：老版本把 key 存在别处时用它指过来
+        candidates.append(Path(legacy).expanduser())
+    for path in candidates:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        key = str(data.get("api_key") or "").strip()
+        if key:
+            return key
+    return ""
+
+
 def load_search_key(cfg: dict) -> tuple[str, str]:
     """密钥优先级（**代码为准，别照抄文档**）：
     config.search.api_key → config.deepseek.api_key → 环境变量 DEEPSEEK_API_KEY
-    → 最后才回退继忆的 ~/.jiyi/settings.json（复用别人的 key，出问题要能看见）。
+    → 最后回退本机设置文件（见 settings_file()）。
     返回 (key, base)。
     """
     import os
@@ -360,19 +391,15 @@ def load_search_key(cfg: dict) -> tuple[str, str]:
     base = (search.get("base_url") or ds.get("base_url")
             or os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com")
     if not key:
-        try:
-            settings = json.loads((Path.home() / ".jiyi" / "settings.json").read_text(encoding="utf-8"))
-            key = settings.get("api_key") or ""
-        except (OSError, ValueError):
-            key = ""
+        key = _settings_key()
     return key, base.rstrip("/")
 
 
 def key_source(cfg: dict) -> str:
-    """这把 key 从哪来的：config / env / jiyi（别人的文件）/ 空。
+    """这把 key 从哪来的：config / env / settings（本机设置文件）/ 空。
 
-    情报台会**静默复用继忆的 key**（`~/.jiyi/settings.json`）。继忆哪天轮换或删了，
-    这里只会表现为 401 或"没有 key"，界面上得能一眼看出"现在用的是别人的"。
+    键可能不在 config.json 里，而是放在本机设置文件中（见 settings_file()）。
+    那种情况下界面上要能一眼看出"不是这个配置文件里的"，否则轮换 key 时很难查。
     """
     import os
     ds = cfg.get("deepseek", {}) or {}
@@ -381,12 +408,8 @@ def key_source(cfg: dict) -> str:
         return "config"
     if os.environ.get("DEEPSEEK_API_KEY"):
         return "env"
-    try:
-        settings = json.loads((Path.home() / ".jiyi" / "settings.json").read_text(encoding="utf-8"))
-        if settings.get("api_key"):
-            return "jiyi"
-    except (OSError, ValueError):
-        pass
+    if _settings_key():
+        return "settings"
     return ""
 
 
@@ -396,7 +419,7 @@ def _local_url(base: str) -> bool:
 
 def resolve_key(tr: dict, cfg: dict) -> dict:
     """端点指向 DeepSeek 云端、但 api_key 还是空/占位符（sk-local）时，
-    回退到 load_search_key 取真 key（它本来就会去读 ~/.jiyi/settings.json）。
+    回退到 load_search_key 取真 key（它本来就会去读本机设置文件）。
 
     只对 DeepSeek 端点生效：别的自建端点不该被塞入 DeepSeek 的 key。
     """
@@ -776,7 +799,7 @@ def fetch_search(src: dict, cfg: dict) -> list[dict]:
     """DeepSeek 原生搜索（纯 HTTP，不跑模型）：keywords × count。"""
     key, base = load_search_key(cfg)
     if not key:
-        raise RuntimeError("没有 DeepSeek key（env / config.search.api_key / ~/.jiyi/settings.json 都没有）")
+        raise RuntimeError("没有 DeepSeek key（环境变量 / config.json / 本机设置文件都没有）")
     url = base + "/v1/tools/search"
     keywords = src.get("keywords") or cfg.get("search", {}).get("keywords") or []
     # use_topics 只在"跑某一大类"时才用该类标签。
@@ -1283,7 +1306,7 @@ def is_deepseek(base_url: str, model: str | None = None) -> bool:
 def _log_usage(data: dict, base: str, model: str, kind: str) -> None:
     """把一次云端回包的 usage 记进账本。**本地端点不计账**（本来就不花钱）。
 
-    参考继忆 #233：没有 usage 就不记（记 0 也不编数字）；写账本失败不影响调用。
+    没有 usage 就不记（记 0 也不编数字）；写账本失败不影响调用。
     """
     try:
         if not is_deepseek(base, model):
@@ -1673,7 +1696,7 @@ def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]
                                     temperature=0.1, timeout=300, max_tokens=cap,
                                     kind="judge"))
         if not got:
-            # 坑 #1：本地模型没起/没解出可用行 → 必须回退云端，不许静默空结果。
+            # 坑：本地模型没起/没解出可用行 → 必须回退云端，不许静默空结果。
             # 判别是抽取任务，回退端点也要关思考（见 _post_chat 注释）。
             online = online_endpoint(cfg, think=False)
             if online:
@@ -2534,7 +2557,7 @@ def selftest() -> int:
     assert "情报台" in html_text and "OpenAI" in html_text
     fake = json.loads('{"items":[{"i":0,"t":"译名","s":"译摘要"}]}')
     assert fake["items"][0]["t"] == "译名"
-    # #16：判/译改成按 i 对账之后，解析层这几条是硬约束（以前只验了 json.loads 字面量）
+    # 判/译改成按 i 对账之后，解析层这几条是硬约束（以前只验了 json.loads 字面量）
     rows = parse_rows('{"i":1,"why":"b"}\n{"i":0,"why":"a"}\n')
     assert [r["i"] for r in rows] == [1, 0], "JSONL 顺序不该被改写"
     assert len(parse_rows('{"items":[{"i":0},{"i":1}]}')) == 2, "items 包裹要拆开"
