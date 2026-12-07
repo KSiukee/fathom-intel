@@ -403,6 +403,8 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
 
 .fradio{display:block;margin:2px 0;font-size:13px;color:var(--ink)}
 .fradio input{margin-right:6px}
+
+#list .card .thumb{max-height:170px;width:100%;object-fit:cover;border-radius:8px;margin-bottom:8px}
 </style>
 </head>
 <body>
@@ -625,6 +627,8 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
                   普通搜索（固定几句查询 + 一次汇总，最省钱）</label>
               </span></div>
             <div class="fhint">智能模式模型不可用时会自动退回普通模式，不会白等。</div>
+            <label class="fcheck" title="搜索接口不返回配图，抓 og:image 常拿到台标/横幅">
+              <input type="checkbox" id="nsImages"> 显示资讯封面图（效果一般，默认关）</label>
 
             <div class="fgrp">资讯标签（在线搜索现拉）</div>
             <div class="frow"><span class="flab">标签</span>
@@ -992,6 +996,8 @@ function renderPapers() {
     const when = (it.published || "").slice(5);
     const who = (it.authors || [])[0] || "";
     return `<article class="card paper" data-pid="${esc(it.id)}">
+      ${it.image ? `<img class="thumb" src="${esc(safeHref(it.image))}" loading="lazy"
+        referrerpolicy="no-referrer" onerror="this.remove()">` : ""}
       <h3>${esc(it.title)}</h3>
       <div class="chips">
         <span class="chip src">${esc((it.cats || [])[0] || "arXiv")}</span>
@@ -1117,6 +1123,9 @@ function renderPaper() {
   if (state.paperView === "related") { renderRelated(); return; }
   if (state.paperView === "reviews") { renderReviews(); return; }
 
+  const cover = (d.image && state.paperView !== "zh")
+    ? `<img class="dcover" src="${esc(safeHref(d.image))}" loading="lazy"
+        referrerpolicy="no-referrer" onerror="this.remove()">` : "";
   const rows = d.has_html && (d.paras || []).length
     ? d.paras.map((p, i) => {
         const t = zh[String(i)];
@@ -1127,7 +1136,7 @@ function renderPaper() {
         return enHtml + zhHtml;
       }).join("")
     : `<div class="readwrap"><p>${esc(d.abstract || "（无正文）")}</p></div>`;
-  body.innerHTML = head + `<div class="readwrap paperbody">${rows}</div>`;
+  body.innerHTML = head + cover + `<div class="readwrap paperbody">${rows}</div>`;
   body.scrollTop = 0;
 
   body.querySelectorAll("[data-pv]").forEach((b) => {
@@ -1335,23 +1344,49 @@ async function loadNewsSearch(scope, force) {
   renderNewsSearch();
 }
 
+// 资讯卡片：跟「今日」同一套 .card 结构（标题/标签/chips/摘要/操作行），
+// 这样两个板块观感一致，也不用另写一套样式。
+function nsCard({ title, site, date, bucket, summary, sources, image }) {
+  const srcs = sources || [];
+  const links = srcs.map((s) =>
+    `<button class="chip src nsopen" data-url="${esc(s.url)}" data-title="${esc(s.title || title)}"
+       title="在软件里读：${esc(s.title || "")}">${esc(s.site || "来源")}</button>`).join("");
+  return `<article class="card">
+    ${image ? `<img class="thumb" src="${esc(safeHref(image))}" loading="lazy"
+      referrerpolicy="no-referrer" onerror="this.remove()">` : ""}
+    <h3>${esc(title)}</h3>
+    <div class="chips">
+      ${site ? `<span class="chip src">${esc(site)}</span>` : ""}
+      ${bucket ? `<span class="chip">${esc(bucket)}</span>` : ""}
+      ${date ? `<span class="chip date">${esc(date)}</span>` : ""}
+      ${srcs.length > 1 ? `<span class="chip multi">${srcs.length} 源</span>` : ""}
+    </div>
+    ${summary ? `<div class="sum">${esc(summary)}</div>` : ""}
+    <div class="links">${links}
+      ${srcs[0] ? `<button class="read nsopen" data-url="${esc(srcs[0].url)}"
+        data-title="${esc(srcs[0].title || title)}" title="在软件里读正文">读</button>` : ""}
+    </div>
+  </article>`;
+}
+
 function renderNewsSearch() {
   const box = $("#list");
   const st = state.news || {};
   const scope = state.newsScope || "domestic";
-  const tagList = st.topics || [];
   const cur = state.nsTopic || "";
+  const tagList = st.topics || [];
   const bar = `<div class="nsbar">
       <button class="btn ${cur ? "" : "primary"}" data-ns="">全部</button>
       ${tagList.map((t) => `<button class="btn ${cur === t ? "primary" : ""}" data-ns="${esc(t)}">${esc(t)}</button>`).join("")}
       <span class="spacer"></span>
       <span class="fhint" id="nsMeta" style="margin:0">${
-        st.ok ? `${esc(st.day || "")} · ${st.fallback ? "模型不可用 → 普通列表" : (st.agentic ? `模型自搜 ${st.searches || 0} 次（${st.rounds || 0} 轮）` : "普通搜索")} · 搜索 ${st.calls || st.searches || 0} 次 ¥${(st.cost_search || 0).toFixed(3)}`
+        st.ok ? `${esc(st.day || "")} · ${st.fallback ? "模型不可用 → 普通列表"
+              : (st.agentic ? `模型自搜 ${st.searches || 0} 次（${st.rounds || 0} 轮）` : "普通搜索")}`
+              + ` · 搜索 ${st.calls || st.searches || 0} 次 ¥${(st.cost_search || 0).toFixed(3)}`
               + (st.cost_llm ? ` + 模型 ¥${st.cost_llm.toFixed(3)}` : "")
               + ` = ¥${(st.cost || 0).toFixed(3)}`
               + (st.cached ? "（缓存）" : "") : ""}</span>
-      <button class="btn" id="nsMode" title="在 智能搜索/普通搜索 之间切换（设置里也有）">${
-        st.agentic ? "智能" : "普通"}</button>
+      <button class="btn" id="nsMode" title="智能/普通 之间切换（设置里也能改）">${st.agentic ? "智能" : "普通"}</button>
       <button class="btn" id="nsRefresh">刷新</button>
     </div>`;
   if (!st || st.ok === false) {
@@ -1359,56 +1394,43 @@ function renderNewsSearch() {
     bindNs();
     return;
   }
-  const curTag = state.nsTopic || "";
-  const rawBriefs = (st.briefs || []).filter((b) => !curTag || b.bucket === curTag);
-  const seenSets = [];
-  const briefs = rawBriefs.filter((b) => {
-    // 同一件事被模型拆成两条就只留一条（标题词重合 >60% 视为同一条）
-    const words = String(b.text || "").toLowerCase()
-      .split(/[^0-9a-z\u4e00-\u9fff]+/).filter((x) => x.length > 1);
-    if (!words.length) return true;
-    const dup = seenSets.some((p) => {
-      const inter = words.filter((x) => p.has(x)).length;
-      return inter / Math.max(1, Math.min(words.length, p.size)) > 0.6;
-    });
-    if (!dup) seenSets.push(new Set(words));
-    return !dup;
-  });
-  // 只展示被要闻引用过的来源（模型合并过的），模型失败时才退回原始列表
+
+  const briefs = (st.briefs || []).filter((b) => !cur || b.bucket === cur);
   const srcPool = (st.evidence && st.evidence.length) ? st.evidence : (st.items || []);
-  const items = srcPool.filter((it) => !curTag || it.bucket === curTag);
-  const briefHtml = briefs.length ? briefs.map((b) => `
-      <div class="nsbrief">
-        <div class="nstext">${b.bucket ? `<span class="nsbucket">${esc(b.bucket)}</span>` : ""}${esc(b.text)}</div>
-        <div class="nssrc">${(b.sources || []).map((s) =>
-          `<button class="nschip" data-url="${esc(s.url)}" data-title="${esc(s.title || "")}">${esc(s.site || "来源")}</button>`).join("")}</div>
-      </div>`).join("")
-    : `<div class="muted" style="margin:8px 0">${esc(st.brief_error || "没有可汇总的要闻")}</div>`;
-  const rawHtml = items.map((it) => `
-      <div class="nsrow">
-        <div class="nsmain">
-          <a class="nstitle" href="${esc(safeHref(it.url))}" target="_blank" rel="noopener">${esc(it.title)}</a>
-          <div class="fhint" style="margin:2px 0 0">${esc(it.site || "")} · ${esc(it.date || "")}</div>
-        </div>
-        <button class="btn nsread" data-url="${esc(it.url)}" data-title="${esc(it.title)}">读</button>
-      </div>`).join("");
+  const items = srcPool.filter((it) => !cur || it.bucket === cur);
+
+  // 智能模式：一条要闻一张卡（来源就是卡片上的 chips）；普通模式：一条搜索结果一张卡
+  const cards = briefs.length
+    ? briefs.map((b) => {
+        const srcs = (b.sources || []).map((s) => ({ site: s.site, url: s.url, title: s.title }));
+        const img = (srcs[0] && (items.find((x) => x.url === srcs[0].url) || {}).image) || "";
+        return nsCard({ title: b.text, bucket: b.bucket, sources: srcs, image: img });
+      }).join("")
+    : items.map((it) => nsCard({ title: it.title, site: it.site, date: it.date,
+                                 bucket: it.bucket, summary: it.summary, image: it.image,
+                                 sources: [{ site: it.site, url: it.url, title: it.title }] })).join("");
+
   box.innerHTML = bar
     + `<div class="nspanel">
-         ${briefs.length || st.note ? `<div class="nsh">${briefs.length ? "要闻" : "搜索结果"}
-           <span class="fhint" style="margin:0">${st.note ? esc(st.note) :
-             "点下面的来源可以在软件里读"}</span></div>` : ""}
-         ${briefHtml}
-         <details class="nsmore" ${briefs.length ? "" : "open"}>
+         ${briefs.length ? `<div class="nsh">今日要闻 <span class="fhint" style="margin:0">${
+             st.note ? esc(st.note) : "同一件事的多家报道已合并，点来源可在软件里读"}</span></div>` : ""}
+         ${cards || `<div class="muted">没有结果</div>`}
+         <details class="nsmore">
            <summary>全部来源 ${items.length} 条</summary>
-           ${rawHtml || `<div class="muted">没有结果</div>`}
+           ${items.map((it) => `<div class="nsrow">
+               <div class="nsmain"><a class="nstitle" href="${esc(safeHref(it.url))}"
+                 target="_blank" rel="noopener">${esc(it.title)}</a>
+                 <div class="fhint" style="margin:2px 0 0">${esc(it.site || "")} · ${esc(it.date || "")}</div></div>
+               <button class="btn nsread" data-url="${esc(it.url)}" data-title="${esc(it.title)}">读</button>
+             </div>`).join("")}
          </details>
        </div>`;
   bindNs();
   box.querySelectorAll(".nsread").forEach((b) => {
     b.onclick = () => openRead(b.dataset.url, b.dataset.title);
   });
-  box.querySelectorAll(".nschip").forEach((b) => {
-    b.onclick = () => openRead(b.dataset.url, b.dataset.title);
+  box.querySelectorAll(".nsopen").forEach((b) => {
+    b.onclick = (e) => { e.stopPropagation(); openRead(b.dataset.url, b.dataset.title); };
   });
 }
 
@@ -2138,6 +2160,7 @@ $("#openSettings").onclick = async () => {
   const nsMode = ((cfg.newssearch || {}).mode) || "smart";
   $("#nsSmart").checked = nsMode !== "plain";
   $("#nsPlain").checked = nsMode === "plain";
+  $("#nsImages").checked = !!((cfg.newssearch || {}).images);
   const nt = ((cfg.newssearch || {}).topics) || [];
   $("#nsTopics").value = nt.map((t) => `${t.name} = ${t.query}`).join("\n");
   const arc = cfg.archive || {};
@@ -2421,6 +2444,7 @@ function settingsBody() {
     dedupe: { cross_day: $("#crossDay").checked },
     archive: { mode: $("#arcMode").value, days: Number($("#arcDays").value) || 90 },
     newssearch: { mode: ($("#nsSmart").checked ? "smart" : "plain"),
+      images: $("#nsImages").checked,
       topics: ($("#nsTopics").value || "").split("\n")
       .map((ln) => ln.trim()).filter((ln) => ln && ln.includes("="))
       .map((ln) => { const i = ln.indexOf("=");

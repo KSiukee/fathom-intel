@@ -326,6 +326,8 @@ def merge_settings(body: dict) -> dict:
     nn = cfg.get("newssearch")
     if isinstance(nn, dict) and "mode" in nn:
         nn["mode"] = nn["mode"] if str(nn.get("mode")) in ("smart", "plain") else "smart"
+    if isinstance(nn, dict) and "images" in nn:
+        nn["images"] = bool(nn["images"])
     if isinstance(nn, dict) and isinstance(nn.get("topics"), list):
         clean = []
         for item in nn["topics"][:12]:          # 最多 12 个标签：每个都要花一次搜索

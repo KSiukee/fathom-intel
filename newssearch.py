@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import html as html_mod
 import json
 import re
 import sys
@@ -113,6 +114,59 @@ _TRUSTED = re.compile(
     r"BBC|路透|纽约时报|华尔街见闻|36氪|钛媒体|量子位|机器之心|Solidot|品玩|爱范儿)")
 _UGC = re.compile(r"(百家号|今日头条|头条号|搜狐号|网易号|企鹅号|大风号|一点资讯|"
                   r"个人图书馆|简书|知乎|微博|tuanjiew|VOV|feilong|chineseineurope)")
+
+
+def _og_image(url: str, timeout: float = 6) -> str:
+    """抓文章页的 og:image 当封面（搜索接口本身不给配图）。"""
+    try:
+        import urllib.request as _rq
+        req = _rq.Request(url, headers={"User-Agent": "Mozilla/5.0 Fathom/1.0",
+                                        "Accept": "text/html"})
+        with _rq.urlopen(req, timeout=timeout) as resp:
+            head = resp.read(60000).decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001
+        return ""
+    m = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)', head, re.I)
+    if not m:
+        m = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']', head, re.I)
+    if not m:
+        return ""
+    img = html_mod.unescape(m.group(1).strip())[:500]
+    if re.search(r"(logo|icon|banner|default|placeholder|watermark|share|qrcode|avatar)",
+                 img, re.I):
+        return ""                      # 台标/默认图当封面很难看（实测央视给的就是台标）
+    if img.startswith("//"):        # 央视这类站给的是协议相对地址，safeHref 会拦掉
+        img = "https:" + img
+    return img if img.lower().startswith(("http://", "https://")) else ""
+
+
+def _attach_images(items: list[dict], limit: int = 6) -> None:
+    """给前几条补封面（并发抓，失败就算了，不影响主流程）。"""
+    todo = [it for it in items if it.get("url")][:limit]
+    if not todo:
+        return
+    from concurrent.futures import ThreadPoolExecutor
+    def one(it: dict) -> None:
+        it["image"] = _og_image(it["url"]) or ""
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(one, todo))
+
+
+def _clean_summary(text: str, limit: int = 160) -> str:
+    """搜索摘要里常带网页残渣：`# 标题_站点 显示图片 2026-12-07 12:47:05 来源: xx`。
+
+    这些都清掉再展示，否则卡片摘要像一串抓取日志。
+    """
+    t = str(text or "").strip()
+    if not t:
+        return ""
+    t = re.sub(r"[#*]+", " ", t)                                  # markdown 井号/星号
+    t = re.sub(r"_[^_\s]{2,14}(?=\s|$)", " ", t)                  # 结尾或词后的 _站点名
+    t = re.sub(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?", " ", t)   # 抓取时间戳
+    t = re.sub(r"(显示图片|查看图片|点击图片|图片来源|\[图片\]|分享到|扫一扫)", "", t)
+    t = re.sub(r"来源[:：]\s*\S{1,20}", " ", t)
+    t = re.sub(r"\s+", " ", t).strip(" _-|·")
+    return t[:limit].strip()
 
 
 def _cjk_ratio(text: str) -> float:
@@ -568,7 +622,7 @@ def fetch(cfg: dict, scope: str = "domestic", force: bool = False,
                 "url": url,
                 "site": (row.get("site_name") or "").strip(),
                 "date": _when(row),
-                "summary": (row.get("summary") or row.get("snippet") or "")[:260],
+                "summary": _clean_summary(row.get("summary") or row.get("snippet") or ""),
                 "icon": (row.get("site_icon") or "").strip(),
                 "authority": row.get("authority"),
                 "score": round(_score(row), 2),
@@ -587,6 +641,10 @@ def fetch(cfg: dict, scope: str = "domestic", force: bool = False,
         brief = _summarize(items, cfg, scope)
     cost_llm = max(0.0, round(_ledger_today(cfg) - cost_before, 4))
     evidence = _evidence(items, brief.get("cited") or [])   # 普通模式也去重（转载合并）
+    # 封面默认不开：搜索接口本身不返回配图，抓 og:image 十有八九是台标/横幅
+    # （实测央视返回整张 "CCTV.com" 台标）。想要可在 config 里开 newssearch.images。
+    if ((cfg or {}).get("newssearch") or {}).get("images"):
+        _attach_images(evidence)
     blob = {"at": time.time(), "scope": scope, "day": day, "items": items,
             "evidence": evidence,
             "topics": [t[0] for t in tags],

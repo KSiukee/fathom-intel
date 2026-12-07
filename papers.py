@@ -424,11 +424,17 @@ def detail(pid: str) -> dict:
                 meta["abstract"] = r["paras"][0]
     except Exception:  # noqa: BLE001
         pass
-    # ② HTML 全文（有就上，没有就算了）
+    # ② HTML 全文（有就上，没有就算了）；顺手取第一张插图当封面
     try:
         h = reader.extract(f"https://arxiv.org/html/{pid}", timeout=30)
         if h.get("ok") and (h.get("chars") or 0) > 3000:
             meta["paras"] = h.get("paras") or []
+            try:
+                img = reader.first_image(f"https://arxiv.org/html/{pid}")
+                if img:
+                    meta["image"] = img
+            except Exception:  # noqa: BLE001
+                pass
             meta["has_html"] = True
             meta["title"] = meta["title"] or h.get("title") or ""
     except Exception:  # noqa: BLE001

@@ -981,4 +981,13 @@ ck("可切普通", _ns.mode({"newssearch": {"mode": "plain"}}) == "plain")
 ck("乱写回退智能", _ns.mode({"newssearch": {"mode": "xx"}}) == "smart")
 ck("大小写不敏感", _ns.mode({"newssearch": {"mode": "PLAIN"}}) == "plain")
 
+# ── 资讯摘要清洗（搜索摘要常带网页残渣）
+_sc1 = _ns._clean_summary("# 江西萍乡芦溪县发生爆燃事故_光明网 显示图片 江西萍乡芦溪县发布通报。")
+ck("摘要去掉井号与站点下划线", "#" not in _sc1 and "_光明网" not in _sc1, _sc1)
+ck("摘要去掉「显示图片」", "显示图片" not in _sc1, _sc1)
+_sc2 = _ns._clean_summary("地瓜机器人明年将新推三款芯片 2026-12-07 12:47:05 来源: 证券时报")
+ck("摘要去掉抓取时间与来源", "12:47" not in _sc2 and "证券时报" not in _sc2, _sc2)
+ck("正常摘要不动", _ns._clean_summary("正常的一段摘要。") == "正常的一段摘要。")
+ck("空摘要返回空", _ns._clean_summary("") == "")
+
 main()

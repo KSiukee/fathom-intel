@@ -140,6 +140,47 @@ def _ip_ok(ip) -> bool:
                 or ip.is_reserved or ip.is_multicast or ip.is_unspecified)
 
 
+_FIG_SKIP = re.compile(r"(logo|icon|avatar|badge|button|sprite|qr|pixel|tracker|\.svg$)", re.I)
+
+
+def first_image(url: str, timeout: float = 20) -> str:
+    """取页面里第一张"像插图"的图：优先 <figure><img>，其次任意 img。
+
+    arXiv HTML 的图都是 `<figure><img src="/html/2612.xxxxx/fig1.png">`，
+    拿它当封面比什么都不显示强；没有就返回空串。
+    """
+    import urllib.parse as _up
+    parts = _up.urlsplit(url)
+    host = parts.hostname or ""
+    if parts.scheme not in ("http", "https") or not _safe_host(host):
+        return ""
+    req = urllib.request.Request(url, headers={
+        "User-Agent": UA, "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read(min(MAX_BYTES, 400_000))
+            ctype = r.headers.get("Content-Type", "")
+    except Exception:  # noqa: BLE001
+        return ""
+    if "html" not in (ctype or "").lower() and "<html" not in raw[:2000].decode("utf-8", "replace").lower():
+        return ""
+    text = _decode(raw, ctype)
+    cands = re.findall(r"<figure[^>]*>.*?<img[^>]+?src=[\"']([^\"']+)[\"']", text, re.I | re.S)
+    if not cands:
+        cands = re.findall(r"<img[^>]+?src=[\"']([^\"']+)[\"']", text, re.I)
+    for src in cands:
+        if _FIG_SKIP.search(src):
+            continue
+        if src.startswith("//"):
+            return "https:" + src
+        if src.startswith("/"):
+            return f"{parts.scheme}://{host}{src}"
+        if src.startswith("http"):
+            return src
+        return _up.urljoin(url, src)      # arXiv 的图是相对路径（2612.xxx/cases.png）
+    return ""
+
+
 def _safe_host(host: str) -> bool:
     """只让公网地址出去：挡掉 localhost / 内网 / 保留段（防 SSRF）。
 
