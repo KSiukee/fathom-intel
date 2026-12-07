@@ -87,12 +87,12 @@ def _cache_path(scope: str) -> Path:
 
 
 # 电视节目单/直播回放这类不是"资讯"
-_JUNK_TITLE = re.compile(r"(《[^》]{2,12}》\s*\d{6,}|节目官网|节目预告|直播回放|在线观看|高清直播|"
-                         r"回看|重播|收视率|节目单)")
+_JUNK_TITLE = re.compile(r"(《[^》]{2,12}》|\[[^\]]{2,12}\]\s*\d{0,4}|节目官网|节目预告|直播回放|"
+                         r"在线观看|高清直播|回看|重播|收视率|节目单)")
 # 汇总/导读类：一条里塞十条标题，当"资讯"没意义（实测占了一大半）
-_ROUNDUP = re.compile(r"(晨报|早报|晚报|快报|早知道|必读|速递|回顾|盘点|一览|简讯|"
+_ROUNDUP = re.compile(r"(晨报|早报|晚报|快报|早餐|早知道|必读|速递|速览|回顾|盘点|一览|简讯|"
                       r"8点见|盘前|盘后|午间|收盘|午评|收评|要闻|日报|早新闻|今日环球|"
-                      r"一句话看|资讯|观察\b|周报|月报)")
+                      r"一句话看|带您观|观天下|看天下|播报|周报|月报)")
 # 繁体常见的"只在繁体里出现"的字，用来判断要不要排后面
 _TRAD_CHARS = set("個這會學國產們來時對開為與經發現處電視聞網際說麼樣還點數"
                   "員報紙張專題體發佈國際財經")
@@ -179,6 +179,256 @@ def _ledger_today(cfg: dict) -> float:
         return 0.0
 
 
+def _title_core(title: str) -> str:
+    return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", (title or "").lower())
+
+
+def _grams(title: str) -> set[str]:
+    """中文字符 bigram：比"前 18 字相同"稳得多。
+
+    实测同一件事的转载标题会长这样：
+      地瓜机器人明年将新推三款芯片
+      地瓜机器人CEO王丛：芯片出货破1000万
+      地瓜机器人CEO王丛：芯片累计出货破1000万，明年将发三款"旭日7"系列芯片
+    取前缀比不出来，bigram 重合度能。
+    """
+    t = _title_core(title)
+    if len(t) < 2:
+        return {t} if t else set()
+    return {t[i:i + 2] for i in range(len(t) - 1)}
+
+
+def _similar(a: dict, b: dict, thresh: float = 0.32) -> bool:
+    ga, gb = a.get("_g") or _grams(a.get("title") or ""), b.get("_g") or _grams(b.get("title") or "")
+    if not ga or not gb:
+        return False
+    return len(ga & gb) / min(len(ga), len(gb)) >= thresh
+
+
+def _fmt_rows(rows: list[dict]) -> str:
+    """把一次搜索结果压成几行给模型看（标题 + 站点，不带正文，省 token）。"""
+    out = []
+    for r in rows[:10]:
+        title = (r.get("title") or "").strip()
+        if not title:
+            continue
+        site = (r.get("site_name") or "").strip()
+        out.append(f"- {title}" + (f"（{site}）" if site else ""))
+    return "\n".join(out) or "（这次没搜到可用结果）"
+
+
+def _search_once(cfg: dict, query: str, count: int = 10) -> tuple[list[dict], str]:
+    """执行一次搜索，返回 (原始结果, 给模型看的文本)。"""
+    key, base = intel.load_search_key(cfg)
+    if not key:
+        return [], "（没有搜索 key）"
+    try:
+        data = intel.http_post_json(
+            base.rstrip("/") + "/v1/tools/search",
+            {"query": query, "count": count, "need_content": False},
+            {"Authorization": "Bearer " + key}, 45)
+        ledger.record("deepseek_search", "newssearch.search", "deepseek-search", calls=1)
+    except Exception as exc:  # noqa: BLE001
+        return [], f"（搜索失败：{type(exc).__name__}）"
+    rows = data.get("results") or []
+    return rows, _fmt_rows(rows)
+
+
+def _interest_line() -> str:
+    """今日板块的关键词（topics.json）：告诉模型用户平时在关心什么。"""
+    try:
+        import gui
+        data = gui.load_topics()
+        rows = []
+        for c in (data.get("categories") or [])[:6]:
+            tags = [str(t) for t in (c.get("tags") or [])][:8]
+            if tags:
+                rows.append(f"{c.get('name')}（{'、'.join(tags)}）")
+        return "；".join(rows)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _agent_prompt(tags: list[tuple[str, str]], day: str, rounds_left: int,
+                  searches_left: int, history: str) -> str:
+    tag_line = "、".join(f"{n}" for n, _ in tags)
+    hints = "\n".join(f"- {n}：可用查询 {q.format(date=day)}" for n, q in tags)
+    interest = _interest_line()
+    return (
+        "你是「情报台」的资讯编辑。用户只说了「获取今日资讯」，具体查什么由你决定。\n"
+        f"今天是 {day}。**资讯标签**：{tag_line}\n"
+        f"每个标签建议的查询写法：\n{hints}\n"
+        + (f"用户平时在关心的方向（今日板块关键词）：{interest}\n"
+           "写简报时优先挑这些方向的新闻；确实没有相关新闻，就按标签常规处理。\n" if interest else "")
+        + "\n"
+        "你可以调用联网搜索（一次一行，可一次给多行）：\n"
+        "SEARCH: <查询词>\n\n"
+        "规则：\n"
+        f"- 已经搜过 {history.count('SEARCH:')} 次，还能搜 {searches_left} 次；\n"
+        "- 同一标签搜到能写就停，别重复搜同一句；\n"
+        "- 汇总页/晨报/节目单不算资讯，别写进简报；同一件事多个站点报道只写一条；\n"
+        "- 资料够了就停止搜索，直接输出最终结果，格式：\n"
+        "FINAL:\n- 【标签】一句话（来源站点）\n- 【标签】另一条（来源站点）\n\n"
+        f"到目前为止的搜索结果：\n{history or '（还没有）'}"
+    )
+
+
+def _parse_final(text: str) -> list[dict]:
+    """从 FINAL 段里解析简报行。"""
+    body = text.split("FINAL:", 1)[-1] if "FINAL:" in text else text
+    out = []
+    for line in body.splitlines():
+        line = line.strip()
+        m = re.match(r"^[-*•\d.、)\s]+(.+)$", line)
+        if not m:
+            continue
+        s = m.group(1).strip()
+        if len(s) < 6:
+            continue
+        bucket = ""
+        mb = re.match(r"^[【\[](..{0,5})[】\]]\s*(.+)$", s)
+        if mb:
+            bucket, s = mb.group(1).strip(), mb.group(2).strip()
+        out.append({"text": s, "bucket": bucket, "sources": []})
+        if len(out) >= 10:
+            break
+    return out
+
+
+def _match_sources(text: str, rows: list[dict], limit: int = 3) -> list[dict]:
+    """把简报里写的「（央视网）」对回真实条目。
+
+    智能体模式下模型不带编号，只在句尾写站点名；不接这一步，
+    界面上的来源就是纯文字、点不了，也没有 URL。
+    """
+    out: list[dict] = []
+    g_text = _grams(text)
+    seen: set[str] = set()          # 按 URL 去重
+    seen_site: set[str] = set()     # 再按站点去重：同一条要闻挂三个"央视网"没意义
+    for r in rows:
+        url = (r.get("url") or "").strip()
+        if not url or url in seen:
+            continue
+        site = (r.get("site_name") or "").strip()
+        title = (r.get("title") or "").strip()
+        hit = (site and site in text) or False
+        if not hit and title:
+            g = _grams(title)
+            if g and len(g & g_text) / max(1, len(g)) >= 0.5:
+                hit = True
+        if hit:
+            if site and site in seen_site:
+                continue
+            seen.add(url)
+            if site:
+                seen_site.add(site)
+            out.append({"site": site, "url": url, "title": title})
+            if len(out) >= limit:
+                break
+    return out
+
+
+def agentic_fetch(cfg: dict, force: bool = False, max_search: int = 6,
+                  max_rounds: int = 4) -> dict:
+    """智能体式取资讯：软件只说一句「取今日资讯」，模型自己规划搜索。
+
+    比固定流水线好在：查什么、查几次、哪条值得写，由模型按标签自己判断；
+    我们只负责执行 SEARCH、把结果喂回去、最后解析 FINAL。
+    花钱上限是死的：最多 max_search 次搜索 + max_rounds 次模型调用。
+    """
+    tags = topics(cfg)
+    day = _today()
+    cache = _cache_path("agent-" + "-".join(t[0] for t in tags)[:40])
+    if cache.exists() and not force:
+        try:
+            blob = json.loads(cache.read_text(encoding="utf-8"))
+            if time.time() - float(blob.get("at") or 0) < TTL and blob.get("briefs"):
+                return {"ok": True, "cached": True, **blob}
+        except (OSError, ValueError):
+            pass
+
+    import intel
+    tr = intel.llm_endpoint(cfg, "translate")
+    cost0 = _ledger_today(cfg)
+    searches = 0
+    rounds = 0
+    history = ""
+    all_rows: list[dict] = []
+    final = ""
+    while rounds < max_rounds:
+        rounds += 1
+        prompt = _agent_prompt(tags, day, max_rounds - rounds, max_search - searches, history)
+        text = intel.llm_text(prompt, tr, max_tokens=1200, timeout=300, kind="newssearch")
+        if not text:
+            break
+        if "FINAL:" in text or not re.search(r"^\s*SEARCH\s*[:：]", text, re.M):
+            final = text
+            break
+        queries = [q.strip() for q in re.findall(r"^\s*SEARCH\s*[:：]\s*(.+)$", text, re.M)]
+        queries = [q for q in queries if q][:max(0, max_search - searches)]
+        if not queries:
+            final = text
+            break
+        for q in queries:
+            rows, pretty = _search_once(cfg, q[:120])
+            searches += 1
+            all_rows.extend(rows)
+            history += f"\nSEARCH: {q}\n{pretty}\n"
+            if searches >= max_search:
+                break
+
+    briefs = _parse_final(final) if final else []
+    for b in briefs:                     # 把站点名对回 URL，来源才点得动
+        b["sources"] = _match_sources(b.get("text") or "", all_rows)
+    # 模型没给出可用简报：退回一次性搜索+总结，别让页面空着
+    fallback = ""
+    if not briefs:
+        fallback = "模型没给出简报，已退回固定流水线"
+        base = fetch(cfg, force=True)
+        return {"ok": base.get("ok"), "cached": False, "agentic": True,
+                "rounds": rounds, "searches": searches,
+                "briefs": base.get("briefs") or [], "items": base.get("items") or [],
+                "evidence": base.get("evidence") or [],
+                "topics": [t[0] for t in tags], "day": day,
+                "cost": base.get("cost", 0), "cost_search": base.get("cost_search", 0),
+                "cost_llm": base.get("cost_llm", 0),
+                "calls": base.get("calls", 0), "note": fallback,
+                "brief_error": base.get("brief_error") or fallback}
+
+    cost_search = round(searches * PRICE_PER_CALL, 4)
+    cost_llm = max(0.0, round(_ledger_today(cfg) - cost0 - cost_search, 4))
+    blob = {"at": time.time(), "day": day, "agentic": True, "rounds": rounds,
+            "searches": searches, "briefs": briefs,
+            "items": all_rows[:40], "evidence": _evidence(all_rows, []),
+            "topics": [t[0] for t in tags], "calls": searches,
+            "cost_search": cost_search, "cost_llm": cost_llm,
+            "cost": round(cost_search + cost_llm, 4), "note": "", "brief_error": ""}
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(blob, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+    return {"ok": True, "cached": False, **blob}
+
+
+def _evidence(items: list[dict], cited: list[int]) -> list[dict]:
+    """给界面用的来源清单：只要被要闻引用过的，同一件事只留一条。
+
+    以前直接把搜索原始列表甩给界面 —— 同一事件四五个转载、加上漏网的晨报，
+    看着就很脏。模型合并过之后，它引用到的才是"有出处的那些"。
+    """
+    picked = [items[i - 1] for i in cited if 1 <= i <= len(items)] if cited else []
+    pool = picked or items
+    out = []
+    for it in pool:
+        if any(_similar(it, prev) for prev in out):     # 同一件事只留第一条
+            continue
+        out.append(it)
+        if len(out) >= 12:
+            break
+    return out
+
+
 def _summarize(items: list[dict], cfg: dict, scope: str) -> dict:
     """让模型从搜索结果里挑出今日要闻，每条带来源编号。
 
@@ -195,11 +445,12 @@ def _summarize(items: list[dict], cfg: dict, scope: str) -> dict:
     prompt = (
         f"下面是「{_SCOPE_NAME.get(scope, '今日')}」相关的搜索结果，每条带编号、来源与板块。\n"
         + "\n".join(lines)
-        + "\n\n请挑 6 到 9 条真正值得看的，每条一句简体中文，**开头用【板块】标注**，"
-          "句末用方括号标依据编号（可多个，如 [2][5]）。"
-          "不要编造资料里没有的事；只写「晨报/导读/汇总」的不要选；"
-          "**每条只讲一件事**，不要把几条不相关的塞进一句。"
-          "严格按下面格式输出，不要别的内容：\n- 【科技】某公司发布新芯片 [2]\n- 【财经】某市场创高 [5]"
+        + "\n\n请挑 6 到 9 条真正值得看的资讯，规则：\n"
+          "1) **同一件事的多条（不同站点转载）合并成一条**，句末把所有依据编号都标上，如 [2][5][7]；\n"
+          "2) 「晨报/早餐/导读/速览/带您观天下」这类**汇总页一律不要**；\n"
+          "3) 每条只讲一件事，不要几条不相关的塞进一句；\n"
+          "4) 每条一句简体中文，**开头用【板块】标注**；不要编造资料里没有的事。\n"
+          "严格按下面格式输出，不要别的内容：\n- 【科技】某公司发布新芯片 [2][5]\n- 【财经】某市场创高 [7]"
     )
     import intel
     tr = intel.llm_endpoint(cfg, "translate")
@@ -227,12 +478,26 @@ def _summarize(items: list[dict], cfg: dict, scope: str) -> dict:
                 it = items[c - 1]
                 srcs.append({"site": it.get("site") or "", "url": it.get("url") or "",
                              "title": it.get("title") or ""})
-        out.append({"text": body, "bucket": bucket, "sources": srcs})
+        out.append({"text": body, "bucket": bucket, "sources": srcs,
+                    "_idx": [c for c in cites if 1 <= c <= len(items)]})
         if len(out) >= 9:
             break
     if not out:
         return {"ok": False, "error": "模型输出没有可解析的条目"}
-    return {"ok": True, "briefs": out}
+    deduped = []
+    for b in out:
+        if any(_similar(b, prev) for prev in deduped):
+            continue
+        deduped.append(b)
+    out = deduped
+    cited = []
+    for b in out:
+        for src_i in b.get("_idx") or []:
+            if 1 <= src_i <= len(items) and src_i not in cited:
+                cited.append(src_i)
+    for b in out:
+        b.pop("_idx", None)
+    return {"ok": True, "briefs": out, "cited": cited}
 
 
 def fetch(cfg: dict, scope: str = "domestic", force: bool = False,
@@ -311,7 +576,9 @@ def fetch(cfg: dict, scope: str = "domestic", force: bool = False,
     if len(items) >= 3:
         brief = _summarize(items, cfg, scope)
     cost_llm = max(0.0, round(_ledger_today(cfg) - cost_before, 4))
+    evidence = _evidence(items, brief.get("cited") or [])
     blob = {"at": time.time(), "scope": scope, "day": day, "items": items,
+            "evidence": evidence,
             "topics": [t[0] for t in tags],
             "briefs": brief.get("briefs") or [],
             "brief_error": "" if brief.get("ok") else (brief.get("error") or ""),

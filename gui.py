@@ -1200,11 +1200,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": False, "error": str(exc)}, 400)
             return
         if parsed.path == "/api/newssearch":
+            # 默认走「智能体式」：软件只说一句"取今日资讯"，模型自己按标签规划搜索、
+            # 读回结果、写简报。?legacy=1 退回固定流水线（省钱/无模型时用）。
             import newssearch as _ns
             qs = urllib.parse.parse_qs(parsed.query)
-            scope = (qs.get("scope") or ["domestic"])[0]
             force = (qs.get("force") or [""])[0] in ("1", "true", "yes")
-            self.send_json(_ns.fetch(load_config(), scope=scope, force=force))
+            legacy = (qs.get("legacy") or [""])[0] in ("1", "true", "yes")
+            cfg = load_config()
+            res = _ns.fetch(cfg, force=force) if legacy else _ns.agentic_fetch(cfg, force=force)
+            self.send_json(res)
             return
         if parsed.path == "/api/papers/reviews":
             import papers as _papers

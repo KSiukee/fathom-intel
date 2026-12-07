@@ -393,6 +393,13 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
 
 .nsbucket{display:inline-block;margin-right:6px;padding:0 6px;border-radius:5px;
   background:rgba(140,180,255,.12);color:var(--accent);font-size:11.5px}
+
+.nschip{margin-right:6px;padding:1px 7px;border:1px solid var(--line);border-radius:6px;
+  background:transparent;color:var(--weak);font-size:11.5px;cursor:pointer;font-family:inherit}
+.nschip:hover{color:var(--accent);border-color:var(--accent)}
+.nsmore{margin-top:16px}
+.nsmore summary{cursor:pointer;font-size:12px;color:var(--weak);margin-bottom:6px}
+.nsmore summary:hover{color:var(--accent)}
 </style>
 </head>
 <body>
@@ -1325,7 +1332,7 @@ function renderNewsSearch() {
       ${tagList.map((t) => `<button class="btn ${cur === t ? "primary" : ""}" data-ns="${esc(t)}">${esc(t)}</button>`).join("")}
       <span class="spacer"></span>
       <span class="fhint" id="nsMeta" style="margin:0">${
-        st.ok ? `${esc(st.day || "")} · 搜索 ${st.calls || 0} 次 ¥${(st.cost_search || 0).toFixed(3)}`
+        st.ok ? `${esc(st.day || "")} · ${st.agentic ? `模型自搜 ${st.searches || 0} 次（${st.rounds || 0} 轮）` : `搜索 ${st.calls || 0} 次`} ¥${(st.cost_search || 0).toFixed(3)}`
               + (st.cost_llm ? ` + 模型 ¥${st.cost_llm.toFixed(3)}` : "")
               + ` = ¥${(st.cost || 0).toFixed(3)}`
               + (st.cached ? "（缓存）" : "") : ""}</span>
@@ -1351,12 +1358,14 @@ function renderNewsSearch() {
     if (!dup) seenSets.push(new Set(words));
     return !dup;
   });
-  const items = (st.items || []).filter((it) => !curTag || it.bucket === curTag);
+  // 只展示被要闻引用过的来源（模型合并过的），模型失败时才退回原始列表
+  const srcPool = (st.evidence && st.evidence.length) ? st.evidence : (st.items || []);
+  const items = srcPool.filter((it) => !curTag || it.bucket === curTag);
   const briefHtml = briefs.length ? briefs.map((b) => `
       <div class="nsbrief">
         <div class="nstext">${b.bucket ? `<span class="nsbucket">${esc(b.bucket)}</span>` : ""}${esc(b.text)}</div>
         <div class="nssrc">${(b.sources || []).map((s) =>
-          `<a href="${esc(safeHref(s.url))}" target="_blank" rel="noopener">${esc(s.site || "来源")}</a>`).join(" ")}</div>
+          `<button class="nschip" data-url="${esc(s.url)}" data-title="${esc(s.title || "")}">${esc(s.site || "来源")}</button>`).join("")}</div>
       </div>`).join("")
     : `<div class="muted" style="margin:8px 0">${esc(st.brief_error || "没有可汇总的要闻")}</div>`;
   const rawHtml = items.map((it) => `
@@ -1368,11 +1377,19 @@ function renderNewsSearch() {
         <button class="btn nsread" data-url="${esc(it.url)}" data-title="${esc(it.title)}">读</button>
       </div>`).join("");
   box.innerHTML = bar
-    + `<div class="nspanel"><div class="nsh">要闻</div>${briefHtml}
-       <div class="nsh" style="margin-top:14px">全部结果 <span class="fhint" style="margin:0">${items.length} 条</span></div>
-       ${rawHtml || `<div class="muted">没有结果</div>`}</div>`;
+    + `<div class="nspanel">
+         <div class="nsh">要闻 <span class="fhint" style="margin:0">${st.note ? esc(st.note) : "点下面的来源可以在软件里读"}</span></div>
+         ${briefHtml}
+         <details class="nsmore" ${briefs.length ? "" : "open"}>
+           <summary>全部来源 ${items.length} 条</summary>
+           ${rawHtml || `<div class="muted">没有结果</div>`}
+         </details>
+       </div>`;
   bindNs();
   box.querySelectorAll(".nsread").forEach((b) => {
+    b.onclick = () => openRead(b.dataset.url, b.dataset.title);
+  });
+  box.querySelectorAll(".nschip").forEach((b) => {
     b.onclick = () => openRead(b.dataset.url, b.dataset.title);
   });
 }

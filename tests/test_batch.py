@@ -954,4 +954,25 @@ try:
 finally:
     _gui.ROOT, _gui.CONFIG_PATH = _old_root, _old_cfgp
 
+# ── 资讯：智能体式的 FINAL 解析、来源回填、标题相似去重
+_fin = _ns._parse_final("好的，下面是今日：\nFINAL:\n- 【科技】某公司发布新芯片（网易）\n- 【财经】美股延长交易（Sohu）")
+ck("FINAL 解析出两条", len(_fin) == 2, _fin)
+ck("FINAL 带板块", _fin[0]["bucket"] == "科技", _fin[0])
+ck("FINAL 去掉方括号前缀", "【" not in _fin[0]["text"] and _fin[0]["text"].startswith("某公司"), _fin[0]["text"])
+
+_rows = [{"title": "美股今起开启通宵交易模式，与A股重合3.5小时", "site_name": "Sohu", "url": "https://s/1"},
+         {"title": "美股23小时交易起跑", "site_name": "Sohu", "url": "https://s/2"},
+         {"title": "江西萍乡芦溪县发生爆燃事故", "site_name": "光明网", "url": "https://g/1"}]
+_src = _ns._match_sources("美股今起开启通宵交易模式，与A股重合3.5小时（Sohu）", _rows)
+ck("来源按站点名对上", _src and _src[0]["url"] == "https://s/1", _src)
+ck("同一站点只留一个", len([x for x in _src if x["site"] == "Sohu"]) == 1, _src)
+ck("对不上的不给来源", _ns._match_sources("完全无关的一句话", _rows) == [])
+
+_ga, _gb = _ns._grams("地瓜机器人明年将新推三款芯片"), _ns._grams("地瓜机器人CEO王丛：芯片出货破1000万")
+ck("同一事件的转载算相似", _ns._similar({"title": "地瓜机器人明年将新推三款芯片"},
+                                        {"title": "地瓜机器人CEO王丛：芯片出货破1000万"}) is True,
+   round(len(_ga & _gb) / min(len(_ga), len(_gb)), 2))
+ck("不同事件不算相似", _ns._similar({"title": "江西萍乡芦溪县发生爆燃事故"},
+                                   {"title": "美股今起开启通宵交易模式"}) is False)
+
 main()
