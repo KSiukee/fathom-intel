@@ -224,7 +224,12 @@ def digest(day: str | None) -> dict:
                     and (last.get("day") != today or not clusters)
                     and last_try > 600)
     arch = archived_days()
-    return {"day": day, "clusters": clusters, "last_run": last,
+    try:
+        import intel as _intel
+        model_kind = _intel.model_ready_hint(cfg)
+    except Exception:  # noqa: BLE001
+        model_kind = ""
+    return {"day": day, "clusters": clusters, "last_run": last, "model": model_kind,
             "dates": dates(), "stars": star_cids(), "should_fetch": should_fetch,
             "archived": day in arch, "archived_at": (arch.get(day) or {}).get("at", ""),
             "archived_count": len(arch), "stale": day != today}

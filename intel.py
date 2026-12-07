@@ -1058,6 +1058,41 @@ def online_endpoint(cfg: dict, think: bool = True) -> dict | None:
 _WARM: dict = {"thread": None, "ok": False, "err": "", "at": 0.0}
 
 
+def _port_open(base: str, timeout: float = 1.0) -> bool:
+    """端点端口通不通（不做 HTTP，只看 TCP）。
+
+    用途：分不清"模型在加载（端口已听但还没就绪）"和"压根没启动"时，
+    先探一下端口；没在听就没必要空等 150 秒。
+    """
+    import socket
+    import urllib.parse as _up
+    parts = _up.urlsplit(base)
+    host, port = parts.hostname or "", parts.port or (443 if parts.scheme == "https" else 80)
+    if not host:
+        return False
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def model_ready_hint(cfg: dict) -> str:
+    """给界面用的一句话：现在到底有没有能用的模型。
+
+    返回 "online"（有云端 key）/ "local"（本地端点端口在听）/ ""（都没有）。
+    """
+    tr = llm_endpoint(cfg, "translate")
+    base = (tr.get("base_url") or "").rstrip("/")
+    if base and not _local_url(base):
+        return "online" if tr.get("api_key") else ""
+    if base and _port_open(base):
+        return "local"
+    if online_endpoint(cfg, think=False):
+        return "online"
+    return ""
+
+
 def warm_llm_async(cfg: dict) -> bool:
     """把本地端点「捂热」，**不阻塞**。
 
@@ -1075,6 +1110,10 @@ def warm_llm_async(cfg: dict) -> bool:
     t = _WARM.get("thread")
     if t is not None and t.is_alive():
         return True
+    # 端口没在听、也没有云端可回退 → 别空等 150 秒，立刻标记失败
+    if not _port_open(base) and not online_endpoint(cfg, think=False):
+        _WARM.update(ok=False, err="本地模型没启动，也没有可用的云端 key", at=time.time())
+        return False
 
     def run() -> None:
         import time as _t
@@ -2449,7 +2488,10 @@ def run(args: argparse.Namespace) -> int:
     kw_alerts = sorted({k for g in groups for i in g for k in keyword_hits(i, keywords)})
 
     judge_note = "跳过"
-    if not getattr(args, "no_judge", False):
+    if not getattr(args, "no_judge", False) and not model_ready_hint(cfg):
+        judge_note = "已跳过（没有可用的模型）"
+        log("[judge] 没有可用模型，跳过判读")
+    elif not getattr(args, "no_judge", False):
         groups, judge_note = judge_clusters(groups, cfg)
         if groups:
             # 丢掉后重新按分排（判别奖励已计入）
@@ -2457,6 +2499,11 @@ def run(args: argparse.Namespace) -> int:
 
     if args.no_translate:
         tr_map, tr_note = {}, "已跳过（--no-translate）"
+    elif not model_ready_hint(cfg):
+        # 没有可用模型时逐条去试只会白等（实测首启 80 组要磨 45 秒，全是失败请求）。
+        # 直接跳过，原文照常展示；界面顶部有横幅提示去配模型。
+        tr_map, tr_note = {}, "已跳过（没有可用的模型）"
+        log("[translate] 没有可用模型，跳过翻译")
     else:
         tr_map, tr_note = maybe_translate(groups, cfg)
     cfg["_translated"] = tr_map

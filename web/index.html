@@ -441,6 +441,11 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
 .deeprevh{font-size:12.5px;color:var(--ink-soft)}
 .deeprel{display:flex;gap:8px;align-items:center;padding:5px 0;border-top:1px solid var(--line)}
 .deeprelt{flex:1;min-width:0;font-size:13px;line-height:1.5}
+
+.mbanner{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 14px;padding:10px 12px;
+  border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:6px;
+  background:var(--paper-dim);font-size:13px;color:var(--ink-soft)}
+.mbanner b{color:var(--ink)}
 </style>
 </head>
 <body>
@@ -918,6 +923,22 @@ function renderStats() {
   renderTop3();
 }
 
+// 没有可用模型时的引导条：新用户第一次打开就是这种情况，得告诉他去配什么
+function bindModelBanner() {
+  const b = $("#mbSetup");
+  if (b) b.onclick = () => { $("#openSettings").click(); };
+}
+
+function modelBanner() {
+  const d = state.digest || {};
+  if (d.model) return "";
+  return `<div class="mbanner">
+      <b>还没有可用的模型</b> —— 简报的判读、翻译、深挖都靠它。
+      <button class="btn primary" id="mbSetup">去设置</button>
+      <span class="fhint" style="margin:0">填 DeepSeek 的 API Key，或在「模型」里起本地模型</span>
+    </div>`;
+}
+
 function renderList() {
   const box = $("#list");
   if (state.view === "papers") { renderPapers(); return; }
@@ -925,7 +946,9 @@ function renderList() {
   const onlyNews = $("#onlyNews").checked;
   const source = state.view === "stars" ? state.starClusters : (state.data.clusters || []);
   const list = source.filter((c) => {
-    const judged = c.fresh != null;
+    // 两个分数都有才算"判读过"。跳过判读时 credible 是 null，
+    // 而 JS 里 null < 2 为 true —— 以前会把没判读的条目全部过滤掉（首启无模型时列表全空）。
+    const judged = c.fresh != null && c.credible != null;
     if (onlyNews && judged && (c.news === 0 || c.fresh < 3 || c.credible < 2)) return false;
     if (state.selSrc.size && !state.selSrc.has(c.source)) return false;
     if (state.selKw.size) {
@@ -946,10 +969,11 @@ function renderList() {
   });
   $("#count").textContent = `${list.length} 条`;
   if (!list.length) {
-    box.innerHTML = `<div class="empty">还没有情报。点右上角「抓取」跑一轮。</div>`;
+    box.innerHTML = modelBanner() + `<div class="empty">还没有情报。点右上角「抓取」跑一轮。</div>`;
+    bindModelBanner();
     return;
   }
-  box.innerHTML = list.map((c) => {
+  box.innerHTML = modelBanner() + list.map((c) => {
     const title = c.title_zh || c.title;
     const orig = c.title_zh ? `<div class="orig">${esc(c.title)}</div>` : "";
     const sum = c.summary_zh || c.summary || "";
@@ -968,7 +992,7 @@ function renderList() {
         <span class="chip src">${esc(c.source)}</span>${multi}
         <span class="chip">${tierName[c.tier] || "媒体"}</span>
         <span class="chip date">${fmtTime(c.published)}</span>
-        ${c.fresh ? `<span class="chip judge" title="${esc(c.why || "")}">时效 ${c.fresh}/5 · 可信 ${c.credible}/5</span>` : ""}${kw}
+        ${(c.fresh != null && c.credible != null) ? `<span class="chip judge" title="${esc(c.why || "")}">时效 ${c.fresh}/5 · 可信 ${c.credible}/5</span>` : ""}${kw}
       </div>
       ${sum ? `<div class="sum">${esc(sum)}</div>` : ""}
       <div class="links">${links || `<a href="${esc(safeHref(c.links?.[0]?.url) || "#")}" target="_blank">原文</a>`}
@@ -981,6 +1005,7 @@ function renderList() {
     </article>`;
   }).join("");
   state.sel = -1;
+  bindModelBanner();
   box.querySelectorAll(".card").forEach((el) => el.addEventListener("click", (e) => {
     if (e.target.tagName === "A") return;
     el.classList.toggle("open");
@@ -1863,6 +1888,11 @@ async function refresh() {
   const timer = setInterval(async () => {
     const st = await (await fetch("/api/status")).json();
     renderProgress(st);
+    // 竞态：POST /api/refresh 之后后台线程可能还没把 STATE.running 置 true，
+    // 这里立刻看到 running=false 就会以为"已完成"，列表停在空——首启自动抓取必现。
+    // 给它 3 秒启动宽限，之后才认"没在跑"。
+    const graceMs = 3000;
+    if (!st.running && Date.now() - started < graceMs) return;
     if (!st.running) {
       clearInterval(timer);
       btn.disabled = false;
