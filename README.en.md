@@ -18,6 +18,10 @@ English items into Chinese (keeping the original), and renders a warm-paper dail
 | ![Paper](assets/screenshot-papers.png) | ![News](assets/screenshot-news.png) |
 
 
+## How it works
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the process model, module dependencies, the fetch pipeline, model wiring (local / cloud / fallback chain), the three boards' data strategies, on-disk layout, security boundaries and extension points.
+
 ## Quick start
 
 1. **Download** `Fathom-vX.Y.Z-win64.zip` from [Releases](../../releases) and unpack it anywhere.
