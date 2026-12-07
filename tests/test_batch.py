@@ -1005,4 +1005,21 @@ ck("默认走云端兜底", _dp2.cloud_fallback({}) is True)
 ck("可关掉兜底", _dp2.cloud_fallback({"deepen": {"cloud_fallback": False}}) is False)
 ck("显式开", _dp2.cloud_fallback({"deepen": {"cloud_fallback": True}}) is True)
 
+# ── 论文精读队列
+_pq_dir = Path(_tf.mkdtemp(prefix="fathom-queue-"))
+_old_pd = _pp.PAPERS
+_pp.PAPERS = _pq_dir
+try:
+    ck("队列初始为空", _pp.queue_get()["items"] == [])
+    _pp.queue_add("2612.00001v1")
+    _pp.queue_add("2612.00002v1")
+    ck("加两篇按顺序", _pp.queue_get()["items"] == ["2612.00001v1", "2612.00002v1"],
+       _pp.queue_get()["items"])
+    ck("重复加不重复进队", _pp.queue_add("2612.00001v1").get("dup") is True)
+    ck("下一篇是第二篇", _pp.queue_next("2612.00001v1")["next"] == "2612.00002v1")
+    ck("最后一篇没下一篇", _pp.queue_next("2612.00002v1")["next"] == "")
+    ck("能移出队列", _pp.queue_remove("2612.00001v1")["items"] == ["2612.00002v1"])
+finally:
+    _pp.PAPERS = _old_pd
+
 main()

@@ -1267,6 +1267,20 @@ class Handler(BaseHTTPRequestHandler):
                    else _ns.fetch(cfg, force=force, summarize=False))
             self.send_json(res)
             return
+        if parsed.path == "/api/papers/queue":
+            import papers as _papers
+            qs = urllib.parse.parse_qs(parsed.query)
+            pid = (qs.get("pid") or [""])[0]
+            action = (qs.get("action") or ["list"])[0]
+            if action == "add" and pid:
+                self.send_json(_papers.queue_add(pid))
+            elif action == "remove" and pid:
+                self.send_json(_papers.queue_remove(pid))
+            elif action == "next":
+                self.send_json(_papers.queue_next(pid))
+            else:
+                self.send_json(_papers.queue_get())
+            return
         if parsed.path == "/api/papers/reviews":
             import papers as _papers
             pid = urllib.parse.parse_qs(parsed.query).get("id", [""])[0]

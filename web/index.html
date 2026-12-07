@@ -426,6 +426,21 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
 /* 标签管理三个页签固定高度：不然切页时弹窗忽高忽低，看着像 UI 在跳 */
 #topicsBody{height:340px;overflow-y:auto;overflow-x:hidden}
 #topicsFoot{min-height:46px;align-items:center}
+
+/* 论文精读流程 */
+.deepq{display:flex;gap:8px;align-items:center;margin:8px 0 12px;flex-wrap:wrap}
+.deepwrap{padding-bottom:8px}
+.deepsec{display:flex;gap:10px;margin:14px 0}
+.deepno{flex:0 0 22px;height:22px;border-radius:11px;background:rgba(140,180,255,.14);
+  color:var(--accent);font-size:12px;display:flex;align-items:center;justify-content:center}
+.deepbody{flex:1;min-width:0}
+.deepht{font-size:13px;color:var(--accent);margin-bottom:4px}
+.deepbullet{font-size:14px;line-height:1.85;padding-left:10px;position:relative}
+.deepbullet:before{content:"·";position:absolute;left:0;color:var(--weak)}
+.deeprev{padding:6px 0;border-top:1px solid var(--line)}
+.deeprevh{font-size:12.5px;color:var(--ink-soft)}
+.deeprel{display:flex;gap:8px;align-items:center;padding:5px 0;border-top:1px solid var(--line)}
+.deeprelt{flex:1;min-width:0;font-size:13px;line-height:1.5}
 </style>
 </head>
 <body>
@@ -1117,7 +1132,7 @@ async function openPaper(pid) {
   if (!d.ok) { body.innerHTML = `<div class="muted">取不到：${esc(d.error || "")}</div>`; return; }
   d.id = d.id || pid;        // detail 返回里没有 id，简报/相关/评审都要用它
   state.paper = d;
-  state.paperView = d.paras_zh ? "both" : "orig";
+  state.paperView = "deep";     // 精读：一条流程走完，不用自己点六个页签
   renderPaper();
 }
 
@@ -1130,6 +1145,7 @@ function renderPaper() {
   const zh = d.paras_zh || {};
   const nZh = Object.keys(zh).length;
   const head = `<div class="paperbar">
+      <button class="btn ${state.paperView === "deep" ? "primary" : ""}" data-pv="deep">精读</button>
       <button class="btn ${state.paperView === "orig" ? "primary" : ""}" data-pv="orig">原文</button>
       <button class="btn ${state.paperView === "both" ? "primary" : ""}" data-pv="both">对照</button>
       <button class="btn ${state.paperView === "zh" ? "primary" : ""}" data-pv="zh">译文</button>
@@ -1142,6 +1158,7 @@ function renderPaper() {
       <button class="btn" id="paperFull" ${d.has_html ? "" : "disabled"}
         title="翻全文按 token 计费，实测一篇约 4~5 分">译全文 ${est.full}</button>
     </div>`;
+  if (state.paperView === "deep") { renderDeepRead(); return; }
   if (state.paperView === "brief") { renderPaperBrief(); return; }
   if (state.paperView === "related") { renderRelated(); return; }
   if (state.paperView === "reviews") { renderReviews(); return; }
@@ -1167,6 +1184,154 @@ function renderPaper() {
   });
   const full = $("#paperFull");
   if (full) full.onclick = () => startPaperFull(d.id);
+}
+
+// ── 精读：把「结论 → 方法/结果/局限 → 评审 → 相关 → 听」串成一条流程
+let deepQueue = null;
+
+async function renderDeepRead() {
+  const d = state.paper || {};
+  const body = $("#drawerBody");
+  const brief = d.brief || null;
+  const head = `<div class="paperbar">
+      <button class="btn primary" data-pv="deep">精读</button>
+      <button class="btn" data-pv="orig">原文</button>
+      ${d.paras_zh ? `<button class="btn" data-pv="both">对照</button>` : ""}
+      <button class="btn" data-pv="brief">简报</button>
+      <button class="btn" data-pv="related">相关论文</button>
+      <button class="btn" data-pv="reviews">评审</button>
+      <span class="spacer"></span>
+      <span class="fhint" id="deepProg" style="margin:0">${
+        brief ? `简报生成于 ${esc(brief.at || "")}` : ""}</span>
+    </div>`;
+
+  if (!deepQueue) {
+    try { deepQueue = await (await fetch("/api/papers/queue")).json(); } catch (e) { deepQueue = { items: [] }; }
+  }
+  const q = deepQueue.items || [];
+  const pos = q.indexOf(d.id);
+  const qline = `<div class="deepq">
+      <span class="fhint" style="margin:0">精读队列 ${q.length ? `${pos >= 0 ? pos + 1 : "—"}/${q.length}` : "空"}</span>
+      ${pos < 0 ? `<button class="btn" id="dqAdd">加入队列</button>`
+                : `<button class="btn" id="dqRemove">移出队列</button>`}
+      ${q.length > 1 ? `<button class="btn" id="dqNext">下一篇 →</button>` : ""}
+      ${brief ? `<button class="btn primary" id="deepTts">听简报</button>` : ""}
+    </div>`;
+
+  const sec = (no, title, text) => text
+    ? `<div class="deepsec"><div class="deepno">${no}</div>
+         <div class="deepbody"><div class="deepht">${title}</div>
+         <div class="bt">${esc(text)}</div></div></div>` : "";
+
+  const results = (brief && brief.results)
+    ? String(brief.results).split(/\n+/).filter((x) => x.trim())
+        .map((x) => `<div class="deepbullet">${esc(x.replace(/^[-*·•\d.、)\s]+/, ""))}</div>`).join("")
+    : "";
+
+  body.innerHTML = head + qline + `
+    <div class="deepwrap">
+      ${brief
+        ? sec("1", "一句话结论", brief.tldr)
+          + (brief.method ? `<div class="deepsec"><div class="deepno">2</div>
+              <div class="deepbody"><div class="deepht">方法</div><div class="bt">${esc(brief.method)}</div></div></div>` : "")
+          + (results ? `<div class="deepsec"><div class="deepno">3</div>
+              <div class="deepbody"><div class="deepht">关键结果</div>${results}</div></div>` : "")
+          + sec("4", "局限", brief.limits)
+        : `<div class="deepsec"><div class="deepno">1</div><div class="deepbody">
+             <div class="deepht">还没有简报</div>
+             <div class="fhint" style="margin:6px 0">简报用摘要+开头+结论生成（约 30~60 秒，本地模型不花钱），
+               是精读的第一步。</div>
+             <button class="btn primary" id="deepMake">生成简报</button>
+           </div></div>`}
+
+      <div class="deepsec"><div class="deepno">5</div>
+        <div class="deepbody"><div class="deepht">同行评审</div>
+          <div id="deepRev" class="fhint" style="margin:4px 0 0">${
+            state.deepReviews ? "" : "还没查（ICLR/NeurIPS 等收录的才有）"}</div>
+          <div id="deepRevBox"></div>
+          <button class="btn" id="deepRevBtn">${state.deepReviews ? "重新查" : "查评审"}</button>
+        </div></div>
+
+      <div class="deepsec"><div class="deepno">6</div>
+        <div class="deepbody"><div class="deepht">相关论文</div>
+          <div id="deepRel" class="fhint" style="margin:4px 0 0">查 ArXiv / OpenAlex…</div>
+        </div></div>
+    </div>`;
+
+  body.querySelectorAll("[data-pv]").forEach((b) => {
+    b.onclick = () => { state.paperView = b.dataset.pv; renderPaper(); };
+  });
+  const dqAdd = $("#dqAdd");
+  if (dqAdd) dqAdd.onclick = () => queueAct("add");
+  const dqRm = $("#dqRemove");
+  if (dqRm) dqRm.onclick = () => queueAct("remove");
+  const dqNext = $("#dqNext");
+  if (dqNext) dqNext.onclick = async () => {
+    const r = await (await fetch(`/api/papers/queue?action=next&pid=${encodeURIComponent(d.id)}`)).json();
+    if (r.next) openPaper(r.next); else toast("队列到头了");
+  };
+  const dt = $("#deepTts");
+  if (dt) dt.onclick = () => playTts("/api/tts/paper", { id: d.id }, "论文简报");
+  const dm = $("#deepMake");
+  if (dm) dm.onclick = () => { state.paperView = "brief"; startBrief(d.id); };
+
+  if (state.deepReviews) renderDeepReviews(state.deepReviews);
+  const rb = $("#deepRevBtn");
+  if (rb) rb.onclick = async () => {
+    rb.disabled = true; rb.textContent = "查…";
+    let r;
+    try { r = await (await fetch("/api/papers/reviews?id=" + encodeURIComponent(d.id))).json(); }
+    catch (e) { r = { ok: false, error: String(e) }; }
+    rb.disabled = false; rb.textContent = "重新查";
+    state.deepReviews = r;
+    renderDeepReviews(r);
+  };
+
+  // 相关论文（有缓存就秒出）
+  try {
+    const rel = await (await fetch("/api/papers/related?id=" + encodeURIComponent(d.id))).json();
+    const box = $("#deepRel");
+    if (!box) return;
+    const items = (rel.items || []).slice(0, 3);
+    box.className = "";
+    box.innerHTML = items.map((it) => `
+      <div class="deeprel">
+        <div class="deeprelt">${esc(it.title || "")}</div>
+        <div class="fhint" style="margin:0">${esc(it.site || it.venue || "")} ${esc(it.published || "")}
+          ${it.cited_by ? ` · 被引 ${it.cited_by}` : ""}</div>
+        ${it.arxiv ? `<button class="btn deeprelopen" data-id="${esc(it.arxiv)}">读</button>` : ""}
+      </div>`).join("") || `<span class="fhint">没找到相近的</span>`;
+    box.querySelectorAll(".deeprelopen").forEach((b) => {
+      b.onclick = () => openPaper(b.dataset.id);
+    });
+  } catch (e) { /* 相关论文失败不影响精读 */ }
+}
+
+function renderDeepReviews(r) {
+  const box = $("#deepRevBox");
+  const tip = $("#deepRev");
+  if (!box) return;
+  if (!r || !r.ok) {
+    if (tip) tip.textContent = (r && r.error) || "没找到评审";
+    box.innerHTML = "";
+    return;
+  }
+  if (tip) tip.textContent = `${r.venue || "OpenReview"} · 均分 ${r.avg ?? "—"} · 搜到 ${r.count} 条（可能不全）`;
+  box.innerHTML = (r.reviews || []).slice(0, 2).map((x) => `
+    <div class="deeprev">
+      <div class="deeprevh">评分 ${x.rating ?? "—"} · 信心 ${x.confidence ?? "—"}</div>
+      ${x.weaknesses ? `<div class="fhint" style="margin:2px 0 0">弱点：${esc(String(x.weaknesses).slice(0, 160))}</div>` : ""}
+    </div>`).join("");
+}
+
+async function queueAct(action) {
+  const d = state.paper || {};
+  const r = await (await fetch(`/api/papers/queue?action=${action}&pid=${encodeURIComponent(d.id)}`)).json();
+  if (r.ok) {
+    deepQueue = r;
+    toast(action === "add" ? "已加入精读队列" : "已移出队列");
+    renderDeepRead();
+  }
 }
 
 // ── 论文简报（本地模型生成，30~60 秒）──────────────────────

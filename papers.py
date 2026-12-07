@@ -366,6 +366,49 @@ def _related_arxiv(pid: str, limit: int = 6) -> dict:
     return {"ok": True, "cached": False, **blob}
 
 
+# ── 精读队列：把要读的论文排成一条线，逐篇走「结论→方法→结果→相关→评审→听」
+def _queue_path() -> Path:
+    return _dir() / "queue.json"
+
+
+def queue_get() -> dict:
+    blob = _read_json(_queue_path(), {})
+    items = [x for x in (blob.get("items") or []) if isinstance(x, str)]
+    return {"ok": True, "items": items, "at": blob.get("at") or 0}
+
+
+def queue_add(pid: str) -> dict:
+    pid = _safe_id(pid)
+    blob = _read_json(_queue_path(), {})
+    items = [x for x in (blob.get("items") or []) if isinstance(x, str)]
+    if pid in items:
+        return {"ok": True, "items": items, "dup": True}
+    items.append(pid)
+    _write_json(_queue_path(), {"items": items, "at": time.time()})
+    return {"ok": True, "items": items, "dup": False}
+
+
+def queue_remove(pid: str) -> dict:
+    pid = _safe_id(pid)
+    blob = _read_json(_queue_path(), {})
+    items = [x for x in (blob.get("items") or []) if isinstance(x, str) and x != pid]
+    _write_json(_queue_path(), {"items": items, "at": time.time()})
+    return {"ok": True, "items": items}
+
+
+def queue_next(pid: str = "") -> dict:
+    """队列里下一篇（跳过当前这篇）。"""
+    items = queue_get()["items"]
+    if not items:
+        return {"ok": True, "next": ""}
+    if pid and pid in items:
+        i = items.index(pid)
+        nxt = items[i + 1] if i + 1 < len(items) else ""
+    else:
+        nxt = items[0]
+    return {"ok": True, "next": nxt, "items": items}
+
+
 def reviews(pid: str, limit: int = 10) -> dict:
     """这篇的 OpenReview 公开评审（30 天缓存）。"""
     pid = _safe_id(pid)
