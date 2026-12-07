@@ -412,6 +412,16 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
 .modal-body textarea:focus{border-color:var(--accent)}
 .fctl > textarea{flex:1 1 auto;min-width:0}
 .fctl > select{flex:0 0 auto;min-width:220px}
+
+.tagtabs{display:flex;gap:6px;margin-left:12px}
+.tagtab{background:transparent;border:1px solid transparent;border-radius:5px;padding:3px 10px;
+  font-size:12.5px;color:var(--weak);cursor:pointer;font-family:inherit}
+.tagtab.on{background:rgba(140,180,255,.12);color:var(--accent);border-color:var(--line)}
+.newstagrow{display:flex;gap:6px;align-items:center;margin:6px 0}
+.newstagrow .ntname{flex:0 0 130px;background:var(--paper);border:1px solid var(--line);
+  border-radius:4px;padding:5px 7px;color:var(--ink);outline:none}
+.newstagrow .ntquery{flex:1;min-width:0;background:var(--paper);border:1px solid var(--line);
+  border-radius:4px;padding:5px 7px;color:var(--ink);outline:none}
 </style>
 </head>
 <body>
@@ -632,10 +642,10 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
                 <option value="plain">普通搜索（固定查询，不调模型，最省钱）</option>
               </select></span></div>
             <div class="frow"><span class="flab">标签</span>
-              <span class="fctl"><textarea id="nsTopics" rows="7" spellcheck="false"
-                placeholder="国内 = {date} 国内重要新闻 报道&#10;娱乐圈 = {date} 娱乐圈 明星 热搜&#10;足球 = {date} 足球 比赛 转会&#10;养生 = {date} 养生 健康"></textarea></span></div>
-            <div class="fhint">一行一个：<code>标签 = 查询</code>，<code>{date}</code> 替换成今天；
-              最多 12 个，留空用默认五个（国内/国际/科技/财经/社会）。</div>
+              <span class="fctl"><button class="btn" id="newsTagMgr">管理标签</button>
+                <span class="fhint" id="newsTagCount" style="margin:0"></span></span></div>
+            <div class="fhint">标签在「标签管理」里增删（跟今日、论文并排分三页），
+              每行「标签名 = 查询词」，<code>{date}</code> 替换成今天；最多 12 个。</div>
             <label class="fcheck"><input type="checkbox" id="nsImages">
               显示资讯封面图（搜索接口不返回配图，抓 og:image 常拿到台标，效果一般）</label>
             <div class="fhint">每个标签每次刷新 1 次搜索（¥0.005）；智能模式额外多一次模型调用。
@@ -647,7 +657,8 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
             <label class="fcheck" title="关掉后点「论文」只显示英文摘要，不会自动花钱翻译">
               <input type="checkbox" id="paperAutoTl"> 自动翻译摘要（每篇约 0.1 分，已翻过的不重复收）</label>
             <div class="frow"><span class="flab">分类</span>
-              <span class="fctl"><input id="paperCats" placeholder="cs.AI, cs.CL, cs.LG"></span></div>
+              <span class="fctl"><button class="btn" id="paperTagMgr">管理分类</button>
+                <span class="fhint" id="paperCatCount" style="margin:0"></span></span></div>
             <div class="frow"><span class="flab">每次拉几篇</span>
               <span class="fctl"><input id="paperMax" type="number" min="5" max="60" value="25"></span></div>
             <div class="fhint">论文不跟日常抓取走；只有点「论文」标签时才拉。</div>
@@ -712,13 +723,15 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
 </div>
 <div class="modal" id="topicsModal">
   <div class="modal-box">
-    <div class="modal-head"><b>标签管理</b><span class="spacer"></span><button class="btn icon" id="closeTopics">✕</button></div>
+    <div class="modal-head"><b>标签管理</b>
+      <div class="tagtabs">
+        <button class="tagtab on" data-tt="rss">今日</button>
+        <button class="tagtab" data-tt="papers">论文</button>
+        <button class="tagtab" data-tt="news">资讯</button>
+      </div>
+      <span class="spacer"></span><button class="btn icon" id="closeTopics">✕</button></div>
     <div class="modal-body" id="topicsBody"></div>
-    <div class="modal-foot">
-      <input id="newCat" placeholder="新大类名（如 科技 / 摄影）" style="flex:1;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:6px 8px;color:var(--ink)">
-      <button class="btn" id="addCat">加大类</button>
-      <button class="btn primary" id="saveTopics">保存</button>
-    </div>
+    <div class="modal-foot" id="topicsFoot"></div>
   </div>
 </div>
 <div class="modal" id="assistModal">
@@ -2211,12 +2224,14 @@ $("#openSettings").onclick = async () => {
   $("#mossOffline").checked = !!moss.offline;
   const pp = cfg.papers || {};
   $("#paperAutoTl").checked = pp.auto_abstract !== false;
-  $("#paperCats").value = (pp.categories || []).join(", ");
+  const pcats = pp.categories || [];
+  $("#paperCatCount").textContent = pcats.length ? `${pcats.length} 个：${pcats.join("、")}` : "默认 cs.AI/cs.CL/cs.LG";
   $("#paperMax").value = pp.max || 25;
   $("#nsMode").value = (((cfg.newssearch || {}).mode) === "plain") ? "plain" : "smart";
   $("#nsImages").checked = !!((cfg.newssearch || {}).images);
   const nt = ((cfg.newssearch || {}).topics) || [];
-  $("#nsTopics").value = nt.map((t) => `${t.name} = ${t.query}`).join("\n");
+  $("#newsTagCount").textContent = nt.length
+    ? `${nt.length} 个：${nt.map((t) => t.name).join("、")}` : "默认 国内/国际/科技/财经/社会";
   const arc = cfg.archive || {};
   $("#arcMode").value = arc.mode || "off";
   $("#arcDays").value = arc.days || 90;
@@ -2497,15 +2512,8 @@ function settingsBody() {
             offline: $("#mossOffline").checked },
     dedupe: { cross_day: $("#crossDay").checked },
     archive: { mode: $("#arcMode").value, days: Number($("#arcDays").value) || 90 },
-    newssearch: { mode: $("#nsMode").value,
-      images: $("#nsImages").checked,
-      topics: ($("#nsTopics").value || "").split("\n")
-      .map((ln) => ln.trim()).filter((ln) => ln && ln.includes("="))
-      .map((ln) => { const i = ln.indexOf("=");
-        return { name: ln.slice(0, i).trim(), query: ln.slice(i + 1).trim() }; })
-      .filter((x) => x.name && x.query) },
+    newssearch: { mode: $("#nsMode").value, images: $("#nsImages").checked },
     papers: { auto_abstract: $("#paperAutoTl").checked,
-              categories: ($("#paperCats").value || "").split(",").map((x) => x.trim()).filter(Boolean),
               max: Number($("#paperMax").value) || 25 },
   };
 }
@@ -2717,8 +2725,126 @@ document.querySelectorAll(".side-h.fold").forEach((h) => {
 
 let topicsData = { categories: [] };
 
+
+// ── 标签管理：三个板块各管各的（今日关键词 / 论文分类 / 资讯标签）
+const DEFAULT_PAPERS = ["cs.AI", "cs.CL", "cs.LG"];
+const DEFAULT_NEWS = [
+  { name: "国内", query: "{date} 国内重要新闻 报道" },
+  { name: "国际", query: "{date} 国际重大事件 报道" },
+  { name: "科技", query: "{date} AI 芯片 科技 发布" },
+  { name: "财经", query: "{date} A股 美股 财经 市场" },
+  { name: "社会", query: "{date} 社会 民生 事件" },
+];
+let tagState = { tab: "rss", rss: { categories: [] }, papers: [], news: [] };
+let tagSettings = {};
+
+async function openTopics(tab) {
+  topicsData = await (await fetch("/api/topics")).json();
+  topicsData.categories = topicsData.categories || [];
+  const st = await (await fetch("/api/settings")).json();
+  tagSettings = st || {};
+  tagState = {
+    tab: tab || tagState.tab || "rss",
+    rss: topicsData,
+    papers: (((st || {}).papers || {}).categories || []).slice(),
+    news: ((((st || {}).newssearch) || {}).topics || []).map((t) => ({ ...t })),
+  };
+  $("#topicsModal").classList.add("on");
+  document.querySelectorAll(".tagtab").forEach((b) => {
+    b.classList.toggle("on", b.dataset.tt === tagState.tab);
+  });
+  renderTopics();
+}
+$("#editTopics").onclick = () => openTopics("rss");
+document.addEventListener("click", (e) => {
+  if (e.target.closest("#paperTagMgr")) openTopics("papers");
+  else if (e.target.closest("#newsTagMgr")) openTopics("news");
+});
+$("#closeTopics").onclick = () => $("#topicsModal").classList.remove("on");
+document.querySelectorAll(".tagtab").forEach((b) => {
+  b.onclick = () => {
+    tagState.tab = b.dataset.tt;
+    document.querySelectorAll(".tagtab").forEach((x) => x.classList.toggle("on", x === b));
+    renderTopics();
+  };
+});
+
+function tagFoot(html) { $("#topicsFoot").innerHTML = html; }
+
 function renderTopics() {
   const box = $("#topicsBody");
+  const tab = tagState.tab;
+  if (tab === "papers") {
+    box.innerHTML = `
+      <div class="fhint" style="margin:0 0 8px">arXiv 分类，形如 <code>cs.AI</code> / <code>cs.CL</code> / <code>stat.ML</code>。
+        点「论文」标签时才按这些分类去拉。</div>
+      ${tagState.papers.length
+        ? `<div>${tagState.papers.map((c, i) =>
+            `<span class="tagchip">${esc(c)}<button data-delpaper="${i}">×</button></span>`).join("")}</div>`
+        : `<div class="muted" style="margin-bottom:8px">现在用默认三个：${DEFAULT_PAPERS.join("、")}
+             <button class="btn" id="loadDefaultPapers" style="margin-left:8px">载入默认</button></div>`}`;
+    box.querySelectorAll("[data-delpaper]").forEach((b) => {
+      b.onclick = () => { tagState.papers.splice(Number(b.dataset.delpaper), 1); renderTopics(); };
+    });
+    const ldp = $("#loadDefaultPapers");
+    if (ldp) ldp.onclick = () => { tagState.papers = DEFAULT_PAPERS.slice(); renderTopics(); };
+    tagFoot(`<input id="newPaperCat" placeholder="加分类，如 stat.ML，回车"
+        style="flex:1;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:6px 8px;color:var(--ink)">
+      <button class="btn primary" id="saveTags">保存</button>`);
+    const inp = $("#newPaperCat");
+    inp.onkeydown = (e) => {
+      if (e.key !== "Enter") return;
+      const v = inp.value.trim();
+      if (!v) return;
+      if (!/^[a-z][a-z\-]{1,12}\.[A-Za-z]{2,8}$/.test(v)) { toast("不像 arXiv 分类（如 cs.AI）"); return; }
+      if (!tagState.papers.includes(v)) tagState.papers.push(v);
+      renderTopics();
+    };
+    $("#saveTags").onclick = saveTags;
+    return;
+  }
+  if (tab === "news") {
+    box.innerHTML = `
+      <div class="fhint" style="margin:0 0 8px">一行一个标签；<code>{date}</code> 会替换成今天。
+        每个标签每次刷新 1 次搜索（¥0.005），最多 12 个。</div>
+      ${tagState.news.length
+        ? tagState.news.map((t, i) => `
+          <div class="newstagrow">
+            <input data-nt-name="${i}" value="${esc(t.name)}" placeholder="标签名" class="ntname">
+            <input data-nt-query="${i}" value="${esc(t.query)}" placeholder="查询词，如 {date} 娱乐圈 热搜" class="ntquery">
+            <button class="mini" data-delnews="${i}">删除</button>
+          </div>`).join("")
+        : `<div class="muted">现在用默认五个：${DEFAULT_NEWS.map((t) => t.name).join("、")}
+             <button class="btn" id="loadDefaultNews" style="margin-left:8px">载入默认</button></div>`}`;
+    box.querySelectorAll("[data-nt-name]").forEach((inp) => {
+      inp.oninput = () => { tagState.news[Number(inp.dataset.ntName)].name = inp.value; };
+    });
+    box.querySelectorAll("[data-nt-query]").forEach((inp) => {
+      inp.oninput = () => { tagState.news[Number(inp.dataset.ntQuery)].query = inp.value; };
+    });
+    box.querySelectorAll("[data-delnews]").forEach((b) => {
+      b.onclick = () => { tagState.news.splice(Number(b.dataset.delnews), 1); renderTopics(); };
+    });
+    const ldn = $("#loadDefaultNews");
+    if (ldn) ldn.onclick = () => { tagState.news = DEFAULT_NEWS.map((t) => ({ ...t })); renderTopics(); };
+    tagFoot(`<input id="newNewsName" placeholder="新标签名，如 娱乐圈"
+        style="flex:0 0 130px;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:6px 8px;color:var(--ink)">
+      <input id="newNewsQuery" placeholder="查询词（留空自动用 {date} 标签名）"
+        style="flex:1;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:6px 8px;color:var(--ink)">
+      <button class="btn" id="addNewsTag">加标签</button>
+      <button class="btn primary" id="saveTags">保存</button>`);
+    $("#addNewsTag").onclick = () => {
+      const name = $("#newNewsName").value.trim();
+      if (!name) return;
+      if (tagState.news.length >= 12) { toast("最多 12 个标签"); return; }
+      const query = $("#newNewsQuery").value.trim() || `{date} ${name}`;
+      tagState.news.push({ name, query });
+      renderTopics();
+    };
+    $("#saveTags").onclick = saveTags;
+    return;
+  }
+  // 今日：原有的大类 + 关键词
   box.innerHTML = topicsData.categories.map((c, ci) => `
     <div class="catrow">
       <div class="catname">${esc(c.name)} <button class="mini" data-delcat="${ci}">删除大类</button></div>
@@ -2743,27 +2869,59 @@ function renderTopics() {
     if (!c.tags.includes(v)) c.tags.push(v);
     renderTopics();
   });
+  tagFoot(`<input id="newCat" placeholder="新大类名（如 科技 / 摄影）"
+      style="flex:1;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:6px 8px;color:var(--ink)">
+    <button class="btn" id="addCat">加大类</button>
+    <button class="btn primary" id="saveTags">保存</button>`);
+  $("#addCat").onclick = () => {
+    const name = $("#newCat").value.trim();
+    if (!name) return;
+    topicsData.categories.push({ name, tags: [] });
+    renderTopics();
+  };
+  $("#saveTags").onclick = saveTags;
 }
 
-async function openTopics() {
-  topicsData = await (await fetch("/api/topics")).json();
-  topicsData.categories = topicsData.categories || [];
-  renderTopics();
-  $("#topicsModal").classList.add("on");
+async function refreshTagCounts() {
+  try {
+    const cfg = await (await fetch("/api/settings")).json();
+    const pc = ((cfg.papers || {}).categories) || [];
+    const nt = ((cfg.newssearch || {}).topics) || [];
+    const a = $("#paperCatCount"), b = $("#newsTagCount");
+    if (a) a.textContent = pc.length ? `${pc.length} 个：${pc.join("、")}` : "默认 cs.AI/cs.CL/cs.LG";
+    if (b) b.textContent = nt.length
+      ? `${nt.length} 个：${nt.map((t) => t.name).join("、")}` : "默认 国内/国际/科技/财经/社会";
+  } catch (e) { /* 刷新失败不影响主流程 */ }
 }
-$("#editTopics").onclick = openTopics;
-$("#closeTopics").onclick = () => $("#topicsModal").classList.remove("on");
-$("#addCat").onclick = () => {
-  const name = $("#newCat").value.trim();
-  if (!name) return;
-  topicsData.categories.push({ name, tags: [] });
-  $("#newCat").value = "";
-  renderTopics();
-};
-$("#saveTopics").onclick = async () => {
-  const r = await (await fetch("/api/topics", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ categories: topicsData.categories }) })).json();
-  if (r.ok) { toast("标签已保存"); $("#topicsModal").classList.remove("on"); loadCategories(); load(state.date); }
-};
+
+async function saveTags() {
+  const tab = tagState.tab;
+  try {
+    if (tab === "rss") {
+      const r = await (await fetch("/api/topics", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ categories: topicsData.categories }) })).json();
+      if (!r.ok) { toast("保存失败"); return; }
+      toast("今日关键词已保存");
+      $("#topicsModal").classList.remove("on");
+      loadCategories();
+      load(state.date);
+      return;
+    }
+    const body = tab === "papers"
+      ? { papers: { categories: tagState.papers } }
+      : { newssearch: { topics: tagState.news.filter((t) => t.name && t.query) } };
+    const r = await (await fetch("/api/settings", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body) })).json();
+    if (!r.ok) { toast("保存失败"); return; }
+    toast(tab === "papers" ? "论文分类已保存" : "资讯标签已保存");
+    $("#topicsModal").classList.remove("on");
+    refreshTagCounts();
+    if (tab === "papers" && state.view === "papers") loadPapers(true);
+    if (tab === "news" && state.view === "news") loadNewsSearch("all", true);
+  } catch (e) { toast("保存失败：" + e); }
+}
 
 function addMsg(who, text, cls) {
   const el = document.createElement("div");
