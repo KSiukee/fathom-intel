@@ -12,3 +12,19 @@ config.json
 build/
 dist/
 *.spec
+
+forbidden.txt
+# 本机配置备份（可能含 key）
+config.json.bak*
+*.bak
+
+# 离线语音模型（几百 MB，不入库）
+models/
+
+# 交接系统的本机标记
+.handoff-owner.json
+.handoff-owner.lock
+
+# 运行产物
+out/
+*.log
