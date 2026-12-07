@@ -1,6 +1,6 @@
 # Fathom · 个人情报简报
 
-> 软件名 **Fathom**（曾用名「见微」）；目录仍是 `情报台`。当前版本 **0.46.2**，更新见 [CHANGELOG.md](CHANGELOG.md)。
+> 软件名 **Fathom**（曾用名「见微」）；目录仍是 `情报台`。当前版本 **0.46.3**，更新见 [CHANGELOG.md](CHANGELOG.md)。
 >
 > [English](README.en.md) · [贡献指南](CONTRIBUTING.md)
 
@@ -12,6 +12,27 @@
 | 论文精读：结论 → 方法 → 结果 → 局限 → 评审 → 相关，一条线走完 | 资讯：模型自己规划搜索，同一件事多家报道合并 |
 |---|---|
 | ![论文精读](assets/screenshot-papers.png) | ![资讯](assets/screenshot-news.png) |
+
+## 快速开始
+
+1. **下载**：到 [Releases](../../releases) 取 `Fathom-vX.Y.Z-win64.zip`，解压到任意目录。
+   绿色版，不写注册表、不装依赖。
+2. **配置**（二选一）：
+   - **云端**（最省事）：把 `config.example.json` 复制成 `config.json`，
+     填上 `deepseek.api_key`（或设环境变量 `DEEPSEEK_API_KEY`）。
+   - **全本地**（不花钱）：在「设置 → 模型」里填 llama-server 的 exe 与 `.gguf` 路径，点「检测」。
+     翻译 / 判读 / 深挖 / 朗读会全部走本机。
+3. **双击 `Fathom.exe`**。首次会自动抓一遍信源，几十秒后出简报。
+
+| 设置 → 模型：云端 key 与本地模型两档并存 |
+|---|
+| ![设置](assets/screenshot-settings.png) |
+
+所有数据都在本机：`config.json`（配置）、`data/`（缓存、论文、资讯）、`intel.db`（简报与账本）。
+换机器直接把整个目录拷过去即可，不需要账号。
+
+> 抓取信源和联网搜索要走网络；除此之外的推理默认都在本机。
+> 深挖与论文简报在本地模型不可用时可自动回退云端（设置里可关）。
 
 ## 文档
 

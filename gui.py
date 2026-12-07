@@ -233,6 +233,24 @@ def digest(day: str | None) -> dict:
 CONFIG_PATH = ROOT / "config.json"
 
 
+def seed_config() -> bool:
+    """首次启动：没有 config.json 就从 config.example.json 复制一份。
+
+    绿色版解压后直接双击是最自然的动作；不给个模板文件，用户看到的是空信源列表，
+    会以为坏了。复制出来的只是模板（key 为空），填不填由用户决定。
+    """
+    if CONFIG_PATH.exists():
+        return False
+    example = ROOT / "config.example.json"
+    if not example.exists():
+        return False
+    try:
+        CONFIG_PATH.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
 def load_config() -> dict:
     try:
         return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -2120,6 +2138,8 @@ def open_window(url: str) -> None:
 
 def main() -> int:
     import argparse
+    if seed_config():
+        print("[首次启动] 已从 config.example.json 生成 config.json，按需填写 key 或本地模型路径")
     parser = argparse.ArgumentParser(prog="Fathom")
     parser.add_argument("--fetch", action="store_true",
                         help="只跑一轮抓取然后退出（给计划任务用：不起服务、不开窗口、不留常驻）")
