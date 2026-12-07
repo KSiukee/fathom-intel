@@ -1171,6 +1171,13 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self.send_json({"ok": False, "error": str(exc)}, 400)
             return
+        if parsed.path == "/api/newssearch":
+            import newssearch as _ns
+            qs = urllib.parse.parse_qs(parsed.query)
+            scope = (qs.get("scope") or ["domestic"])[0]
+            force = (qs.get("force") or [""])[0] in ("1", "true", "yes")
+            self.send_json(_ns.fetch(load_config(), scope=scope, force=force))
+            return
         if parsed.path == "/api/papers/reviews":
             import papers as _papers
             pid = urllib.parse.parse_qs(parsed.query).get("id", [""])[0]

@@ -900,4 +900,32 @@ ck("运营商 NAT 段挡掉", _reader._ip_ok(_ipa.ip_address("100.64.0.1")) is F
 ck("公网放行", _reader._ip_ok(_ipa.ip_address("45.77.186.255")) is True)
 ck("Teredo 不连坐（实测踩过）", _reader._ip_ok(_ipa.ip_address("2001::67e2:f663")) is True)
 
+# ── 资讯板块：条目过滤、时间换算、要闻解析
+import newssearch as _ns
+ck("首页 URL 不算文章", _ns._is_article({"url": "https://m.thepaper.cn/?id=1", "title": "澎湃新闻"}) is False)
+ck("站点名标题不算", _ns._is_article({"url": "https://a.com/x/1.html", "title": "澎湃新闻"}) is False)
+ck("汇总导读不算", _ns._is_article({"url": "https://a.com/x/1.html", "title": "今晨财经必读（2026.12.07）"}) is False)
+ck("节目单不算", _ns._is_article({"url": "https://tv.cctv.com/x", "title": "《正点财经》 20261207 16:00"}) is False)
+ck("外语标题不算", _ns._is_article({"url": "https://a.com/x", "title": "Nóng thế giới hôm nay 7/12"}) is False)
+ck("正常文章算", _ns._is_article({"url": "https://news.cctv.com/2026/12/07/ARTI123",
+                                  "title": "中共中央政治局召开会议 分析研究2027年经济工作"}) is True)
+ck("UTC 零点换成东八区时间", _ns._when({"date": "2026-12-06T16:00:00"}) == "12-07 00:00",
+   _ns._when({"date": "2026-12-06T16:00:00"}))
+
+_orig_lt = _it2.llm_text
+try:
+    _it2.llm_text = lambda *a, **k: "- 【科技】某公司发布新芯片 [1]\n- 【财经】某市场创新高 [2][3]"
+    _fake = [{"title": "A", "site": "央视网", "url": "https://a.com/1"},
+             {"title": "B", "site": "新华网", "url": "https://a.com/2"},
+             {"title": "C", "site": "网易", "url": "https://a.com/3"}]
+    _r = _ns._summarize(_fake, {"translate": {}}, "domestic")
+    ck("要闻解析出条数", len(_r["briefs"]) == 2, _r)
+    ck("要闻带板块标签", _r["briefs"][0]["bucket"] == "科技", _r["briefs"][0])
+    ck("要闻来源按编号对上", [x["site"] for x in _r["briefs"][1]["sources"]] == ["新华网", "网易"],
+       _r["briefs"][1]["sources"])
+    _it2.llm_text = lambda *a, **k: ""
+    ck("模型空回复时不假装成功", _ns._summarize(_fake, {"translate": {}}, "domestic")["ok"] is False)
+finally:
+    _it2.llm_text = _orig_lt
+
 main()

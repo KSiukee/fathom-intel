@@ -376,6 +376,23 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
 .pair{margin:0 0 14px}
 .pair .en{margin:0 0 4px;color:var(--weak);font-size:13px;line-height:1.7}
 .pair .zh{margin:0;font-size:14.5px;line-height:1.85}
+
+/* 资讯板块 */
+.nsbar{display:flex;gap:8px;align-items:center;margin:0 0 12px}
+.nspanel{padding:2px 0}
+.nsh{font-size:12px;color:var(--weak);margin:0 0 6px;letter-spacing:.03em}
+.nsbrief{padding:8px 0;border-bottom:1px solid var(--line)}
+.nstext{font-size:14.5px;line-height:1.8}
+.nssrc{margin-top:3px;font-size:11.5px}
+.nssrc a{color:var(--weak);text-decoration:none;margin-right:8px}
+.nssrc a:hover{color:var(--accent)}
+.nsrow{display:flex;gap:10px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--line)}
+.nsmain{flex:1;min-width:0}
+.nstitle{font-size:13.5px;line-height:1.55;color:var(--ink);text-decoration:none}
+.nstitle:hover{color:var(--accent)}
+
+.nsbucket{display:inline-block;margin-right:6px;padding:0 6px;border-radius:5px;
+  background:rgba(140,180,255,.12);color:var(--accent);font-size:11.5px}
 </style>
 </head>
 <body>
@@ -385,6 +402,7 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
     <button class="tab on" data-view="today">今日</button>
     <button class="tab" data-view="stars">收藏</button>
       <button class="tab" data-view="papers" title="点这里才去拉 arXiv（不跟日常抓取走）">论文</button>
+      <button class="tab" data-view="news" title="用在线搜索现拉的国内/国际资讯（按次计费）">资讯</button>
   </nav>
   <div class="spacer"></div>
   <div class="prog" id="prog"><i id="progBar"></i></div>
@@ -831,6 +849,7 @@ function renderStats() {
 function renderList() {
   const box = $("#list");
   if (state.view === "papers") { renderPapers(); return; }
+  if (state.view === "news") { renderNewsSearch(); return; }
   const onlyNews = $("#onlyNews").checked;
   const source = state.view === "stars" ? state.starClusters : (state.data.clusters || []);
   const list = source.filter((c) => {
@@ -1270,6 +1289,89 @@ async function renderReviews() {
     ${(r.reviews || []).map(card).join("") || `<div class="muted">搜到了投稿，但没搜到评审正文</div>`}`;
 }
 
+// ── 资讯（在线搜索现拉，按次计费）────────────────────────────
+async function loadNewsSearch(scope, force) {
+  const box = $("#list");
+  state.newsScope = scope || "domestic";
+  if (!state.news || state.news.scope !== state.newsScope || force) {
+    box.innerHTML = `<div class="muted"><span class="spin"></span> 拉今天${state.newsScope === "world" ? "国际" : "国内"}资讯…（搜索按次计费）</div>`;
+  }
+  let r;
+  try {
+    r = await (await fetch(`/api/newssearch?scope=${state.newsScope}${force ? "&force=1" : ""}`)).json();
+  } catch (e) { r = { ok: false, error: String(e) }; }
+  state.news = { ...(r || {}), scope: state.newsScope };
+  renderNewsSearch();
+}
+
+function renderNewsSearch() {
+  const box = $("#list");
+  const st = state.news || {};
+  const scope = state.newsScope || "domestic";
+  const bar = `<div class="nsbar">
+      <button class="btn ${scope === "domestic" ? "primary" : ""}" data-ns="domestic">国内</button>
+      <button class="btn ${scope === "world" ? "primary" : ""}" data-ns="world">国际</button>
+      <span class="spacer"></span>
+      <span class="fhint" id="nsMeta" style="margin:0">${
+        st.ok ? `${esc(st.day || "")} · 搜索 ${st.calls || 0} 次 ¥${(st.cost_search || 0).toFixed(3)}`
+              + (st.cost_llm ? ` + 模型 ¥${st.cost_llm.toFixed(3)}` : "")
+              + ` = ¥${(st.cost || 0).toFixed(3)}`
+              + (st.cached ? "（缓存）" : "") : ""}</span>
+      <button class="btn" id="nsRefresh">刷新</button>
+    </div>`;
+  if (!st || st.ok === false) {
+    box.innerHTML = bar + `<div class="muted">${esc((st && st.error) || "还没拉")}</div>`;
+    bindNs(scope);
+    return;
+  }
+  const rawBriefs = st.briefs || [];
+  const seenSets = [];
+  const briefs = rawBriefs.filter((b) => {
+    // 同一件事被模型拆成两条就只留一条（标题词重合 >60% 视为同一条）
+    const words = String(b.text || "").toLowerCase()
+      .split(/[^0-9a-z\u4e00-\u9fff]+/).filter((x) => x.length > 1);
+    if (!words.length) return true;
+    const dup = seenSets.some((p) => {
+      const inter = words.filter((x) => p.has(x)).length;
+      return inter / Math.max(1, Math.min(words.length, p.size)) > 0.6;
+    });
+    if (!dup) seenSets.push(new Set(words));
+    return !dup;
+  });
+  const items = st.items || [];
+  const briefHtml = briefs.length ? briefs.map((b) => `
+      <div class="nsbrief">
+        <div class="nstext">${b.bucket ? `<span class="nsbucket">${esc(b.bucket)}</span>` : ""}${esc(b.text)}</div>
+        <div class="nssrc">${(b.sources || []).map((s) =>
+          `<a href="${esc(safeHref(s.url))}" target="_blank" rel="noopener">${esc(s.site || "来源")}</a>`).join(" ")}</div>
+      </div>`).join("")
+    : `<div class="muted" style="margin:8px 0">${esc(st.brief_error || "没有可汇总的要闻")}</div>`;
+  const rawHtml = items.map((it) => `
+      <div class="nsrow">
+        <div class="nsmain">
+          <a class="nstitle" href="${esc(safeHref(it.url))}" target="_blank" rel="noopener">${esc(it.title)}</a>
+          <div class="fhint" style="margin:2px 0 0">${esc(it.site || "")} · ${esc(it.date || "")}</div>
+        </div>
+        <button class="btn nsread" data-url="${esc(it.url)}" data-title="${esc(it.title)}">读</button>
+      </div>`).join("");
+  box.innerHTML = bar
+    + `<div class="nspanel"><div class="nsh">要闻</div>${briefHtml}
+       <div class="nsh" style="margin-top:14px">全部结果 <span class="fhint" style="margin:0">${items.length} 条</span></div>
+       ${rawHtml || `<div class="muted">没有结果</div>`}</div>`;
+  bindNs(scope);
+  box.querySelectorAll(".nsread").forEach((b) => {
+    b.onclick = () => openRead(b.dataset.url, b.dataset.title);
+  });
+}
+
+function bindNs(scope) {
+  document.querySelectorAll("[data-ns]").forEach((b) => {
+    b.onclick = () => { if (b.dataset.ns !== scope) loadNewsSearch(b.dataset.ns); };
+  });
+  const rf = $("#nsRefresh");
+  if (rf) rf.onclick = () => loadNewsSearch(scope, true);
+}
+
 async function startPaperFull(pid) {
   if (!confirm("翻全文会消耗 token（实测一篇约 ¥0.05，40 秒左右）。继续？")) return;
   const btn = $("#paperFull");
@@ -1587,6 +1689,10 @@ document.querySelectorAll(".tab").forEach((t) => {
       const r = await (await fetch("/api/stars")).json();
       state.starClusters = r.clusters || [];
       state.stars = new Set(r.cids || []);
+    }
+    if (state.view === "news") {
+      await loadNewsSearch(state.newsScope || "domestic");
+      return;
     }
     if (state.view === "papers") {
       // 列表缓存 3 小时，但切过来时超过 10 分钟就重拉一次：

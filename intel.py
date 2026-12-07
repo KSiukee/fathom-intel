@@ -1213,6 +1213,20 @@ def llm_messages(messages: list[dict], tr: dict, max_tokens: int = 2600,
         return ""
 
 
+def think_params(base: str, model: str, no_think: bool) -> dict:
+    """关思考要发什么字段：两套服务端不通用。
+
+    DeepSeek 云端只认 thinking/reasoning_effort；发 chat_template_kwargs 会被忽略，
+    模型照旧先思考 → max_tokens 被思考吃光 → content 空。本地 llama.cpp/Strata 反过来。
+    这个岔子踩过两次（_post_chat 修过一次、llm_text 又漏了），所以抽出来统一。
+    """
+    if not no_think:
+        return {}
+    if is_deepseek(base, model):
+        return {"thinking": {"type": "disabled"}, "reasoning_effort": "none"}
+    return {"chat_template_kwargs": {"enable_thinking": False}}
+
+
 def llm_text(prompt: str, tr: dict, max_tokens: int = 1600, timeout: float = 300,
              kind: str = "", extra: dict | None = None) -> str:
     """纯文本回答（不要求 JSON）；tr.no_think=False 时开思考。"""
@@ -1227,8 +1241,7 @@ def llm_text(prompt: str, tr: dict, max_tokens: int = 1600, timeout: float = 300
     }
     if extra:
         payload.update(extra)
-    if tr.get("no_think"):
-        payload["chat_template_kwargs"] = {"enable_thinking": False}
+    payload.update(think_params(base, tr.get("model") or "", bool(tr.get("no_think"))))
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         base + "/chat/completions", data=body,
