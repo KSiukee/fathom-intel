@@ -70,6 +70,105 @@ def _add_tags(args: dict, cfg: dict) -> dict:
             "data": {"category": category, "added": added}}
 
 
+# ── 板块标签：今日（关键词）/ 资讯（标签+查询）/ 论文（arXiv 分类）
+# 助手以前只能给「今日」加关键词，资讯和论文两个板块没有任何入口。
+# 这里统一成 board + name，前端/模型都不用记两套。
+
+_BOARD_NAMES = {"today": "今日", "news": "资讯", "papers": "论文"}
+_ARXIV_CAT = re.compile(r"^[a-z][a-z\-]{1,12}\.[A-Za-z]{2,8}$")
+
+
+def _board_of(args: dict) -> str:
+    b = str(args.get("board") or args.get("板块") or "news").strip().lower()
+    alias = {"今日": "today", "资讯": "news", "论文": "papers",
+             "info": "news", "paper": "papers", "news": "news",
+             "today": "today", "papers": "papers"}
+    return alias.get(b, b if b in _BOARD_NAMES else "news")
+
+
+def _list_tags(args: dict, cfg: dict) -> dict:
+    """列出某个板块现在的标签。"""
+    board = _board_of(args)
+    if board == "today":
+        _, cats = _topics()
+        rows = [f"{c.get('name')}：{'、'.join(c.get('tags') or []) or '（空）'}" for c in cats]
+        return {"ok": True, "summary": f"今日有 {len(cats)} 个大类：" + "；".join(rows)[:300],
+                "data": {"board": board, "categories": cats}}
+    if board == "news":
+        import newssearch
+        tags = newssearch.topics(cfg)
+        return {"ok": True,
+                "summary": f"资讯标签 {len(tags)} 个：" + "、".join(t[0] for t in tags),
+                "data": {"board": board, "topics": [{"name": n, "query": q} for n, q in tags]}}
+    cats = list(((cfg.get("papers") or {}).get("categories") or []))
+    return {"ok": True, "summary": f"论文分类 {len(cats)} 个：" + ("、".join(cats) or "（空）"),
+            "data": {"board": board, "categories": cats}}
+
+
+def _add_board_tag(args: dict, cfg: dict) -> dict:
+    """给资讯/论文加标签（今日走原来的 add_tags）。"""
+    import gui
+    board = _board_of(args)
+    name = str(args.get("name") or args.get("标签") or "").strip()[:24]
+    if not name:
+        return {"ok": False, "summary": "没给标签名", "data": {}}
+    if board == "news":
+        import newssearch
+        query = str(args.get("query") or "").strip()[:160] or f"{{date}} {name}"
+        cur = [{"name": n, "query": q} for n, q in newssearch.topics(cfg)]
+        if len(cur) >= 12:
+            return {"ok": False, "summary": "资讯标签最多 12 个（每个都要花一次搜索）", "data": {}}
+        if any(t["name"] == name for t in cur):
+            return {"ok": True, "summary": f"资讯里已经有「{name}」了", "data": {"board": board}}
+        cur.append({"name": name, "query": query})
+        gui.merge_settings({"newssearch": {"topics": cur}})
+        return {"ok": True,
+                "summary": f"资讯新增标签「{name}」（搜索：{query}），下次刷新就带上",
+                "data": {"board": board, "added": name, "query": query}}
+    if board == "papers":
+        if not _ARXIV_CAT.match(name):
+            return {"ok": False,
+                    "summary": f"「{name}」不像 arXiv 分类（形如 cs.AI / cs.CL / stat.ML）",
+                    "data": {}}
+        cur = [str(x) for x in ((cfg.get("papers") or {}).get("categories") or [])]
+        if name in cur:
+            return {"ok": True, "summary": f"论文里已经有「{name}」了", "data": {"board": board}}
+        if len(cur) >= 12:
+            return {"ok": False, "summary": "论文分类最多 12 个", "data": {}}
+        cur.append(name)
+        gui.merge_settings({"papers": {"categories": cur}})
+        return {"ok": True, "summary": f"论文新增分类「{name}」，下次点论文标签会拉到",
+                "data": {"board": board, "added": name}}
+    return {"ok": False, "summary": "今日板块请用 add_tags（要指定大类）", "data": {}}
+
+
+def _remove_board_tag(args: dict, cfg: dict) -> dict:
+    """删掉资讯/论文的某个标签。"""
+    import gui
+    board = _board_of(args)
+    name = str(args.get("name") or args.get("标签") or "").strip()
+    if not name:
+        return {"ok": False, "summary": "没给标签名", "data": {}}
+    if board == "news":
+        import newssearch
+        cur = [{"name": n, "query": q} for n, q in newssearch.topics(cfg)]
+        left = [t for t in cur if t["name"] != name]
+        if len(left) == len(cur):
+            return {"ok": False, "summary": f"资讯里没有「{name}」", "data": {}}
+        gui.merge_settings({"newssearch": {"topics": left}})
+        return {"ok": True, "summary": f"资讯删掉标签「{name}」，还剩 {len(left)} 个",
+                "data": {"board": board, "removed": name}}
+    if board == "papers":
+        cur = [str(x) for x in ((cfg.get("papers") or {}).get("categories") or [])]
+        left = [c for c in cur if c != name]
+        if len(left) == len(cur):
+            return {"ok": False, "summary": f"论文里没有「{name}」", "data": {}}
+        gui.merge_settings({"papers": {"categories": left}})
+        return {"ok": True, "summary": f"论文删掉分类「{name}」，还剩 {len(left)} 个",
+                "data": {"board": board, "removed": name}}
+    return {"ok": False, "summary": "今日板块的关键词请在设置里改", "data": {}}
+
+
 def _safe_url(url: str) -> tuple[bool, str]:
     """只允许公网 http/https。
 
@@ -256,7 +355,14 @@ def _fetch(args: dict, cfg: dict) -> dict:
 
 
 _reg("spend", "read", "查最近 N 天花了多少钱。args: {days:int=7}", _spend)
-_reg("add_tags", "write", "给某个大类加关键词。args: {category:str, tags:[str]}", _add_tags)
+_reg("add_tags", "write", "给「今日」某个大类加关键词。args: {category:str, tags:[str]}", _add_tags)
+_reg("list_tags", "read",
+     "列出某个板块现有标签。args: {board:\"today|news|papers\"}", _list_tags)
+_reg("add_board_tag", "write",
+     "给「资讯」或「论文」加标签。资讯 args: {board:\"news\", name:str, query?:str}；"
+     "论文 args: {board:\"papers\", name:\"cs.AI\"}", _add_board_tag)
+_reg("remove_board_tag", "write",
+     "删掉「资讯」或「论文」的某个标签。args: {board:str, name:str}", _remove_board_tag)
 _reg("check_sources", "read",
      "只检测 RSS 通不通/延时/条目数，不写入。args: {sources:[{name,url}]}", _check_sources)
 _reg("add_sources", "write",
@@ -286,6 +392,10 @@ def build_prompt(message: str, cfg: dict = None) -> str:
         "1. 只输出 JSON：{\"tool\":\"工具名\",\"args\":{...},\"say\":\"给用户看的一句话\"}\n"
         "2. **听不懂就输出 {\"tool\":\"\",\"say\":\"…\"}**，不要编工具、不要瞎猜参数。\n"
         "3. 要加信源时，把你认为可靠的具体 RSS 地址写进 sources，name 用站点名。\n"
+        "3b. 「标签」分三个板块：今日=大类下的关键词（add_tags）；"
+        "资讯=搜索标签（add_board_tag board=news，可带 query，缺省用 {date} 标签名）；"
+        "论文=arXiv 分类（add_board_tag board=papers，name 形如 cs.AI）。"
+        "不知道现在有哪些就先调 list_tags。\n"
         "4. 不要一次干多件事，挑最直接的那一个。\n\n"
         f"用户说：{message}"
     )
@@ -332,6 +442,10 @@ def _clean_args(name: str, args: dict) -> dict:
     elif name in ("add_tags",):
         a["tags"] = _as_list(a.get("tags"), 20)
         a["category"] = str(a.get("category") or "").strip()[:20]
+    elif name in ("list_tags", "add_board_tag", "remove_board_tag"):
+        a["board"] = str(a.get("board") or "").strip().lower()[:10]
+        a["name"] = str(a.get("name") or "").strip()[:24]
+        a["query"] = str(a.get("query") or "").strip()[:160]
     elif name in ("add_sources", "check_sources"):
         rows = a.get("sources")
         rows = rows if isinstance(rows, list) else []

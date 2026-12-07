@@ -474,6 +474,7 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
           <button class="set-nav-i" data-sec="look">外观</button>
           <button class="set-nav-i" data-sec="src">信源</button>
           <button class="set-nav-i" data-sec="papers">论文</button>
+          <button class="set-nav-i" data-sec="news">资讯</button>
           <button class="set-nav-i" data-sec="about">关于</button>
         </div>
         <div class="set-pane" id="setPane">
@@ -604,6 +605,15 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
             <div class="fhint" style="margin-top:6px">信源单独保存，跟下面那颗「保存」互不影响。</div>
           </div>
 
+          <div class="set-sec" data-sec="news">
+            <div class="fgrp">资讯标签（在线搜索现拉）</div>
+            <div class="frow"><span class="flab">标签</span>
+              <span class="fctl"><textarea id="nsTopics" rows="8" spellcheck="false"
+                placeholder="国内 = {date} 国内重要新闻 报道&#10;娱乐圈 = {date} 娱乐圈 明星 热搜&#10;足球 = {date} 足球 比赛 转会&#10;养生 = {date} 养生 健康"></textarea></span></div>
+            <div class="fhint">一行一个：<code>标签 = 查询</code>。<code>{date}</code> 会替换成今天。
+              每个标签每次刷新花 1 次搜索（¥0.005），最多 12 个；留空用默认五个（国内/国际/科技/财经/社会）。</div>
+          </div>
+
           <div class="set-sec" data-sec="papers">
             <div class="fgrp">论文（arXiv）</div>
             <label class="fcheck" title="关掉后点「论文」只显示英文摘要，不会自动花钱翻译">
@@ -685,7 +695,7 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
 </div>
 <div class="modal" id="assistModal">
   <div class="modal-box">
-    <div class="modal-head"><b>助手</b><span class="muted" style="margin-left:8px">没有文章指向，可以直接让它加标签/开抓</span><span class="spacer"></span><button class="btn icon" id="closeAssistant">✕</button></div>
+    <div class="modal-head"><b>助手</b><span class="muted" style="margin-left:8px">能加 今日关键词 / 资讯标签 / 论文分类，也能加信源、开抓</span><span class="spacer"></span><button class="btn icon" id="closeAssistant">✕</button></div>
     <div class="modal-body" id="assistBody" style="min-height:280px"></div>
     <div class="modal-foot">
       <input id="assistInput" placeholder="比如：帮我加一些摄影领域的关键词，然后抓一下" style="flex:1;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:7px 9px;color:var(--ink)">
@@ -1308,9 +1318,11 @@ function renderNewsSearch() {
   const box = $("#list");
   const st = state.news || {};
   const scope = state.newsScope || "domestic";
+  const tagList = st.topics || [];
+  const cur = state.nsTopic || "";
   const bar = `<div class="nsbar">
-      <button class="btn ${scope === "domestic" ? "primary" : ""}" data-ns="domestic">国内</button>
-      <button class="btn ${scope === "world" ? "primary" : ""}" data-ns="world">国际</button>
+      <button class="btn ${cur ? "" : "primary"}" data-ns="">全部</button>
+      ${tagList.map((t) => `<button class="btn ${cur === t ? "primary" : ""}" data-ns="${esc(t)}">${esc(t)}</button>`).join("")}
       <span class="spacer"></span>
       <span class="fhint" id="nsMeta" style="margin:0">${
         st.ok ? `${esc(st.day || "")} · 搜索 ${st.calls || 0} 次 ¥${(st.cost_search || 0).toFixed(3)}`
@@ -1321,10 +1333,11 @@ function renderNewsSearch() {
     </div>`;
   if (!st || st.ok === false) {
     box.innerHTML = bar + `<div class="muted">${esc((st && st.error) || "还没拉")}</div>`;
-    bindNs(scope);
+    bindNs();
     return;
   }
-  const rawBriefs = st.briefs || [];
+  const curTag = state.nsTopic || "";
+  const rawBriefs = (st.briefs || []).filter((b) => !curTag || b.bucket === curTag);
   const seenSets = [];
   const briefs = rawBriefs.filter((b) => {
     // 同一件事被模型拆成两条就只留一条（标题词重合 >60% 视为同一条）
@@ -1338,7 +1351,7 @@ function renderNewsSearch() {
     if (!dup) seenSets.push(new Set(words));
     return !dup;
   });
-  const items = st.items || [];
+  const items = (st.items || []).filter((it) => !curTag || it.bucket === curTag);
   const briefHtml = briefs.length ? briefs.map((b) => `
       <div class="nsbrief">
         <div class="nstext">${b.bucket ? `<span class="nsbucket">${esc(b.bucket)}</span>` : ""}${esc(b.text)}</div>
@@ -1358,18 +1371,21 @@ function renderNewsSearch() {
     + `<div class="nspanel"><div class="nsh">要闻</div>${briefHtml}
        <div class="nsh" style="margin-top:14px">全部结果 <span class="fhint" style="margin:0">${items.length} 条</span></div>
        ${rawHtml || `<div class="muted">没有结果</div>`}</div>`;
-  bindNs(scope);
+  bindNs();
   box.querySelectorAll(".nsread").forEach((b) => {
     b.onclick = () => openRead(b.dataset.url, b.dataset.title);
   });
 }
 
-function bindNs(scope) {
+function bindNs() {
   document.querySelectorAll("[data-ns]").forEach((b) => {
-    b.onclick = () => { if (b.dataset.ns !== scope) loadNewsSearch(b.dataset.ns); };
+    b.onclick = () => {               // 切标签只是筛选，不重新搜索（不花钱）
+      state.nsTopic = b.dataset.ns || "";
+      renderNewsSearch();
+    };
   });
   const rf = $("#nsRefresh");
-  if (rf) rf.onclick = () => loadNewsSearch(scope, true);
+  if (rf) rf.onclick = () => loadNewsSearch(state.newsScope || "all", true);
 }
 
 async function startPaperFull(pid) {
@@ -1691,7 +1707,7 @@ document.querySelectorAll(".tab").forEach((t) => {
       state.stars = new Set(r.cids || []);
     }
     if (state.view === "news") {
-      await loadNewsSearch(state.newsScope || "domestic");
+      await loadNewsSearch("all");
       return;
     }
     if (state.view === "papers") {
@@ -2079,6 +2095,8 @@ $("#openSettings").onclick = async () => {
   $("#paperAutoTl").checked = pp.auto_abstract !== false;
   $("#paperCats").value = (pp.categories || []).join(", ");
   $("#paperMax").value = pp.max || 25;
+  const nt = ((cfg.newssearch || {}).topics) || [];
+  $("#nsTopics").value = nt.map((t) => `${t.name} = ${t.query}`).join("\n");
   const arc = cfg.archive || {};
   $("#arcMode").value = arc.mode || "off";
   $("#arcDays").value = arc.days || 90;
@@ -2359,6 +2377,11 @@ function settingsBody() {
             offline: $("#mossOffline").checked },
     dedupe: { cross_day: $("#crossDay").checked },
     archive: { mode: $("#arcMode").value, days: Number($("#arcDays").value) || 90 },
+    newssearch: { topics: ($("#nsTopics").value || "").split("\n")
+      .map((ln) => ln.trim()).filter((ln) => ln && ln.includes("="))
+      .map((ln) => { const i = ln.indexOf("=");
+        return { name: ln.slice(0, i).trim(), query: ln.slice(i + 1).trim() }; })
+      .filter((x) => x.name && x.query) },
     papers: { auto_abstract: $("#paperAutoTl").checked,
               categories: ($("#paperCats").value || "").split(",").map((x) => x.trim()).filter(Boolean),
               max: Number($("#paperMax").value) || 25 },

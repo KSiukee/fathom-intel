@@ -36,19 +36,38 @@ CST = timezone(timedelta(hours=8))
 # 分主题桶查询（照「继忆」助手的做法：一个桶一条查询，比一句「今日国内新闻」准得多）
 # 实测：2 条泛查询过滤后可用 8/7 条；5 个分桶查询可用 3/3/7/7/6 条，且题材更分明。
 # 代价：多 3 次搜索 ≈ +¥0.015。
-QUERIES = {
-    "domestic": [
-        ("国内", "{date} 国内重要新闻 报道"),
-        ("科技", "{date} AI 芯片 科技 发布"),
-        ("财经", "{date} A股 美股 财经 市场"),
-        ("社会", "{date} 社会 民生 事件"),
-    ],
-    "world": [
-        ("国际", "{date} 国际重大事件 报道"),
-        ("国际", "{date} 国际局势 冲突 外交"),
-        ("科技", "{date} 全球 科技 AI 发布"),
-    ],
-}
+# 默认标签（用户可在 设置 → 资讯 里改成自己关心的，例如 娱乐圈 / 养生 / 足球）
+DEFAULT_TOPICS = [
+    ("国内", "{date} 国内重要新闻 报道"),
+    ("国际", "{date} 国际重大事件 报道"),
+    ("科技", "{date} AI 芯片 科技 发布"),
+    ("财经", "{date} A股 美股 财经 市场"),
+    ("社会", "{date} 社会 民生 事件"),
+]
+
+
+def topics(cfg: dict) -> list[tuple[str, str]]:
+    """读用户自定义标签；没配就用默认。
+
+    配置形如 {"newssearch": {"topics": [{"name": "娱乐圈", "query": "{date} 娱乐圈 热搜"}]}}。
+    查询里的 {date} 会替换成今天（不写 {date} 也可以，原样发出去）。
+    """
+    raw = ((cfg or {}).get("newssearch") or {}).get("topics")
+    out: list[tuple[str, str]] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                name = str(item.get("name") or "").strip()
+                query = str(item.get("query") or "").strip()
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                name, query = str(item[0]).strip(), str(item[1]).strip()
+            elif isinstance(item, str) and "=" in item:
+                name, query = [x.strip() for x in item.split("=", 1)]
+            else:
+                continue
+            if name and query:
+                out.append((name[:12], query[:160]))
+    return out or list(DEFAULT_TOPICS)
 
 _SCOPE_NAME = {"domestic": "国内", "world": "国际"}
 
@@ -219,8 +238,9 @@ def _summarize(items: list[dict], cfg: dict, scope: str) -> dict:
 def fetch(cfg: dict, scope: str = "domestic", force: bool = False,
           per_query: int = 8) -> dict:
     """拉某个板块的今日资讯。返回 {ok, items, calls, cost, at, cached}。"""
-    scope = scope if scope in QUERIES else "domestic"
-    cache = _cache_path(scope)
+    tags = topics(cfg)
+    scope = "all"
+    cache = _cache_path(scope + "-" + "-".join(t[0] for t in tags)[:40])
     if cache.exists() and not force:
         try:
             blob = json.loads(cache.read_text(encoding="utf-8"))
@@ -238,7 +258,7 @@ def fetch(cfg: dict, scope: str = "domestic", force: bool = False,
     seen: set[str] = set()
     calls = 0
     errors = []
-    for bucket, tpl in QUERIES[scope]:
+    for bucket, tpl in topics(cfg):
         query = tpl.format(date=day)
         try:
             data = intel.http_post_json(
@@ -292,6 +312,7 @@ def fetch(cfg: dict, scope: str = "domestic", force: bool = False,
         brief = _summarize(items, cfg, scope)
     cost_llm = max(0.0, round(_ledger_today(cfg) - cost_before, 4))
     blob = {"at": time.time(), "scope": scope, "day": day, "items": items,
+            "topics": [t[0] for t in tags],
             "briefs": brief.get("briefs") or [],
             "brief_error": "" if brief.get("ok") else (brief.get("error") or ""),
             "calls": calls, "cost_search": cost_search, "cost_llm": cost_llm,

@@ -928,4 +928,30 @@ try:
 finally:
     _it2.llm_text = _orig_lt
 
+# ── 助手的板块标签工具（资讯/论文）；用临时 ROOT，别碰真配置
+import shutil as _sh, tempfile as _tf2
+import agent as _ag
+_tmp2 = Path(_tf2.mkdtemp(prefix="fathom-tagtest-"))
+_sh.copy(str(_pp.PAPERS.parent.parent / "config.example.json"), str(_tmp2 / "config.json"))
+_old_root, _old_cfgp = _gui.ROOT, _gui.CONFIG_PATH
+_gui.ROOT, _gui.CONFIG_PATH = _tmp2, _tmp2 / "config.json"
+try:
+    _run = lambda tool, args: _ag.execute(tool, args, _gui.load_config())
+    ck("资讯：默认 5 个标签", "5 个" in _run("list_tags", {"board": "news"})["summary"])
+    ck("资讯：能加标签", _run("add_board_tag", {"board": "news", "name": "娱乐圈"})["ok"] is True)
+    ck("资讯：加完列得到", "娱乐圈" in _run("list_tags", {"board": "news"})["summary"])
+    ck("资讯：同名不重复加", "已经有" in _run("add_board_tag", {"board": "news", "name": "娱乐圈"})["summary"])
+    ck("资讯：能删标签", _run("remove_board_tag", {"board": "news", "name": "娱乐圈"})["ok"] is True)
+    ck("论文：合法 arXiv 分类可加",
+       _run("add_board_tag", {"board": "papers", "name": "stat.ML"})["ok"] is True)
+    ck("论文：非法分类被拒",
+       _run("add_board_tag", {"board": "papers", "name": "养生"})["ok"] is False)
+    ck("论文：能删分类", _run("remove_board_tag", {"board": "papers", "name": "stat.ML"})["ok"] is True)
+    _cfg2 = _gui.load_config()
+    ck("改动真写进配置了", [t["name"] for t in _cfg2["newssearch"]["topics"]][:1] == ["国内"],
+       _cfg2.get("newssearch"))
+    ck("论文分类回到 3 个", len(_cfg2["papers"]["categories"]) == 3, _cfg2["papers"]["categories"])
+finally:
+    _gui.ROOT, _gui.CONFIG_PATH = _old_root, _old_cfgp
+
 main()

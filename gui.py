@@ -288,8 +288,10 @@ def public_settings() -> dict:
 
 def merge_settings(body: dict) -> dict:
     cfg = load_config()
+    # papers / newssearch 是 0.32/0.39 新加的设置；漏在白名单外会导致「改了没保存」——
+    # 论文的自动翻译开关就一直存不进去（每次读回默认值）。
     for section in ("deepseek", "local_model", "judge", "online_llm", "dedupe", "moss",
-                    "archive", "network"):
+                    "archive", "network", "papers", "newssearch"):
         incoming = body.get(section)
         if not isinstance(incoming, dict):
             continue
@@ -309,6 +311,32 @@ def merge_settings(body: dict) -> dict:
         except (TypeError, ValueError):
             continue
         cfg.setdefault(section, {})["batch"] = max(0, min(200, val))
+    pp = cfg.get("papers")
+    if isinstance(pp, dict):
+        if "auto_abstract" in pp:
+            pp["auto_abstract"] = bool(pp["auto_abstract"])
+        cats = pp.get("categories")
+        if isinstance(cats, list):
+            pp["categories"] = [str(x).strip()[:24] for x in cats if str(x).strip()][:12]
+        try:
+            pp["max"] = max(5, min(60, int(pp.get("max") or 25)))
+        except (TypeError, ValueError):
+            pp["max"] = 25
+        pp["mailto"] = str(pp.get("mailto") or "").strip()[:80]
+    nn = cfg.get("newssearch")
+    if isinstance(nn, dict) and isinstance(nn.get("topics"), list):
+        clean = []
+        for item in nn["topics"][:12]:          # 最多 12 个标签：每个都要花一次搜索
+            if isinstance(item, dict):
+                name = str(item.get("name") or "").strip()
+                query = str(item.get("query") or "").strip()
+            elif isinstance(item, str) and "=" in item:
+                name, query = [x.strip() for x in item.split("=", 1)]
+            else:
+                continue
+            if name and query:
+                clean.append({"name": name[:12], "query": query[:160]})
+        nn["topics"] = clean
     arc = cfg.setdefault("archive", {})
     if str(arc.get("mode")) not in ("off", "monthly", "days"):
         arc["mode"] = "off"
