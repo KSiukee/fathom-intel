@@ -8,6 +8,10 @@ English items into Chinese (keeping the original), and renders a warm-paper dail
 
 ![Screenshot](assets/screenshot.png)
 
+| Paper deep read: summary → method → results → limits → reviews → related | News: the model plans its own searches; same story across outlets is merged |
+|---|---|
+| ![Paper](assets/screenshot-papers.png) | ![News](assets/screenshot-news.png) |
+
 ## Features
 
 - **Sources**: RSS/Atom (with thumbnails), Hacker News, arXiv, GitHub Trending, DeepSeek native search.

@@ -9,6 +9,10 @@
 个人 AI/科技情报简报：抓 RSS / HN / arXiv / GitHub Trending / DeepSeek 搜索，
 去重聚类、按信源分级打分、本地小模型判时效与可信度、中英对照翻译，生成每日简报和图形界面。
 
+| 论文精读：结论 → 方法 → 结果 → 局限 → 评审 → 相关，一条线走完 | 资讯：模型自己规划搜索，同一件事多家报道合并 |
+|---|---|
+| ![论文精读](assets/screenshot-papers.png) | ![资讯](assets/screenshot-news.png) |
+
 ## 文档（本地，不入库）
 
 - [交接总览](docs/00-交接总览.md)
