@@ -1022,4 +1022,8 @@ try:
 finally:
     _pp.PAPERS = _old_pd
 
+# ── 论文简报的云端兜底（与深挖共用开关）
+ck("简报也吃深挖的兜底开关（默认开）", _pp.cloud_fallback({}) is True)
+ck("简报兜底可关", _pp.cloud_fallback({"deepen": {"cloud_fallback": False}}) is False)
+
 main()

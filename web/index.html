@@ -548,7 +548,7 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
               <span class="fctl"><span class="fhint" id="keySrc" style="margin:0">未配置</span></span></div>
             <label class="fcheck"><input type="checkbox" id="onlineEnabled"> 深挖时用在线 LLM（否则用本地）</label>
             <label class="fcheck" title="本地模型没启动/端点连不上时，这次深挖改走云端，会花钱但不会空手">
-              <input type="checkbox" id="deepenFallback"> 本地不可用时深挖自动走云端（不中断）</label>
+              <input type="checkbox" id="deepenFallback"> 本地不可用时深挖/论文简报自动走云端（不中断）</label>
 
             <div class="fgrp">本地模型（翻译 / 判别 / 深挖）</div>
             <div class="frow"><span class="flab">llama-server</span>
@@ -1223,8 +1223,12 @@ async function renderDeepRead() {
          <div class="deepbody"><div class="deepht">${title}</div>
          <div class="bt">${esc(text)}</div></div></div>` : "";
 
+  // 云端常把「关键结果」写成一大段：没有换行时按句号拆成条目，别糊成一坨
   const results = (brief && brief.results)
     ? String(brief.results).split(/\n+/).filter((x) => x.trim())
+        .flatMap((line) => (line.trim().length > 60 && !/[\n]/.test(line))
+          ? line.split(/(?<=[。；;])\s*/).filter((x) => x.trim().length > 6)
+          : [line])
         .map((x) => `<div class="deepbullet">${esc(x.replace(/^[-*·•\d.、)\s]+/, ""))}</div>`).join("")
     : "";
 

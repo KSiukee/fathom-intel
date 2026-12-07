@@ -777,6 +777,16 @@ def _parse_brief(raw: str) -> dict:
     return out
 
 
+def cloud_fallback(cfg: dict) -> bool:
+    """本地模型不可用时，论文简报要不要改走云端。
+
+    跟深挖共用同一个开关（设置→模型 里那条），
+    免得两个功能各有一个「兜底」勾选框。
+    """
+    import deepen
+    return deepen.cloud_fallback(cfg)
+
+
 def brief(pid: str, cfg: dict) -> dict:
     """生成论文简报（同步）。已生成过直接回缓存。"""
     pid = _safe_id(pid)
@@ -789,11 +799,24 @@ def brief(pid: str, cfg: dict) -> dict:
     if len(text) < 200:
         return {"ok": False, "error": "正文太少，生成不了简报"}
     import intel
+    prompt = _brief_prompt(text)
     tr = intel.llm_endpoint(cfg, "translate")
     extra = {"reasoning_effort": "low"} if intel._local_url(tr.get("base_url") or "") else None
-    raw = intel._post_chat([{"role": "user", "content": _brief_prompt(text)}], tr,
+    raw = intel._post_chat([{"role": "user", "content": prompt}], tr,
                            temperature=0.3, max_tokens=1200, timeout=600,
                            kind="paper-brief", extra=extra)
+    via = "local" if intel._local_url(tr.get("base_url") or "") else "online"
+    if not raw and cloud_fallback(cfg):
+        # 本地模型没启动/连不上：这次简报改走云端，别让用户空手（跟深挖同一个开关）
+        # 必须关思考：云端开思考时 1200 token 会全被 reasoning 吃光，content 返回空
+        online = intel.online_endpoint(cfg, think=False)
+        if online:
+            raw = intel._post_chat([{"role": "user", "content": prompt}], online,
+                                   temperature=0.3, max_tokens=1600, timeout=600,
+                                   kind="paper-brief")
+            if raw:
+                tr, via = online, "online"
+                intel.log("[paper-brief] 本地不可用，这次简报走了云端")
     if not raw:
         with _LOCK:
             BRIEF.update(running=False, error="模型没有返回内容")
@@ -801,6 +824,7 @@ def brief(pid: str, cfg: dict) -> dict:
     parsed = _parse_brief(raw)
     parsed["at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     parsed["model"] = tr.get("model") or ""
+    parsed["via"] = via
     paper["brief"] = parsed
     save_paper(pid, paper)
     return {"ok": True, "cached": False, "brief": parsed}
