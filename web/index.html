@@ -532,6 +532,8 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
             <div class="frow"><span class="flab">key 来源</span>
               <span class="fctl"><span class="fhint" id="keySrc" style="margin:0">未配置</span></span></div>
             <label class="fcheck"><input type="checkbox" id="onlineEnabled"> 深挖时用在线 LLM（否则用本地）</label>
+            <label class="fcheck" title="本地模型没启动/端点连不上时，这次深挖改走云端，会花钱但不会空手">
+              <input type="checkbox" id="deepenFallback"> 本地不可用时深挖自动走云端（不中断）</label>
 
             <div class="fgrp">本地模型（翻译 / 判别 / 深挖）</div>
             <div class="frow"><span class="flab">llama-server</span>
@@ -2204,6 +2206,8 @@ $("#openSettings").onclick = async () => {
   $("#dsBase").value = ds.base_url || "";
   $("#dsModel").value = ds.model || "";
   $("#onlineEnabled").checked = !!(cfg.online_llm || {}).enabled;
+  const dfb = ((cfg.deepen || {}).cloud_fallback);
+  $("#deepenFallback").checked = (dfb === undefined) ? true : !!dfb;
   $("#lmExe").value = lm.exe || "";
   $("#lmModel").value = lm.model || "";
   $("#lmPort").value = lm.port || 8099;
@@ -2499,6 +2503,7 @@ document.querySelectorAll("#setNav .set-nav-i").forEach((b) => {
 function settingsBody() {
   return {
     deepseek: { api_key: $("#dsKey").value.trim(), base_url: $("#dsBase").value.trim(), model: $("#dsModel").value.trim() },
+    deepen: { cloud_fallback: $("#deepenFallback").checked },
     online_llm: { enabled: $("#onlineEnabled").checked, use_for: ["deepen"] },
     local_model: { exe: $("#lmExe").value.trim(), model: $("#lmModel").value.trim(),
                    port: Number($("#lmPort").value) || 8099, ctx: Number($("#lmCtx").value) || 16384,

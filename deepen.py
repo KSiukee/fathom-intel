@@ -78,6 +78,16 @@ def search_context(item: dict, cfg: dict, query: str | None = None) -> list[dict
     return out
 
 
+def cloud_fallback(cfg: dict) -> bool:
+    """本地模型不可用时，深挖要不要自动改走云端（默认开）。
+
+    开着：本地没启动/端点连不上，会拿云端 key 把那一次简报写完，用户无感；
+    关掉：宁可空手也不花钱（比如流量卡或者不想动云端）。
+    """
+    v = ((cfg or {}).get("deepen") or {}).get("cloud_fallback")
+    return True if v is None else bool(v)
+
+
 def _cap_cites(text: str, keep: int = 2) -> str:
     """一条事实最多标 keep 个来源编号。
 
@@ -201,12 +211,17 @@ def build_brief(item: dict, sources: list[dict], cfg: dict) -> dict:
         # 思考模式偶尔把 JSON 撑坏：退回关思考再试一次，宁可快也别空手
         tr_fast = dict(tr, no_think=True)
         parsed = intel.llm_json(prompt, tr_fast, timeout=300, max_tokens=2500, kind="deepen")
-    if not parsed:
+    if not parsed and cloud_fallback(cfg):
         online = intel.online_endpoint(cfg)
         if online:
             parsed = intel.llm_json(prompt, online, timeout=600, max_tokens=3500, kind="deepen")
+            if not parsed:
+                # 云端开着思考也偶尔把 JSON 撑坏，再试一次关思考
+                parsed = intel.llm_json(prompt, dict(online, no_think=True),
+                                        timeout=600, max_tokens=3000, kind="deepen")
             if parsed:
                 via = "online"
+                intel.log("[deepen] 本地不可用，这次简报走了云端")
     if not parsed:
         parsed = {"summary": "（本地模型没能生成简报，以下是搜索到的原始资料）",
                   "facts": [], "angles": [], "impact": "",

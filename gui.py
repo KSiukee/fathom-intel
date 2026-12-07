@@ -336,7 +336,7 @@ def merge_settings(body: dict) -> dict:
     # papers / newssearch 是 0.32/0.39 新加的设置；漏在白名单外会导致「改了没保存」——
     # 论文的自动翻译开关就一直存不进去（每次读回默认值）。
     for section in ("deepseek", "local_model", "judge", "online_llm", "dedupe", "moss",
-                    "archive", "network", "papers", "newssearch"):
+                    "archive", "network", "papers", "newssearch", "deepen"):
         incoming = body.get(section)
         if not isinstance(incoming, dict):
             continue
@@ -356,6 +356,9 @@ def merge_settings(body: dict) -> dict:
         except (TypeError, ValueError):
             continue
         cfg.setdefault(section, {})["batch"] = max(0, min(200, val))
+    dp = cfg.get("deepen")
+    if isinstance(dp, dict) and "cloud_fallback" in dp:
+        dp["cloud_fallback"] = bool(dp["cloud_fallback"])
     pp = cfg.get("papers")
     if isinstance(pp, dict):
         if "auto_abstract" in pp:

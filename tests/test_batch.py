@@ -1000,4 +1000,9 @@ ck("没引用的不动", _dp2._cap_cites("普通事实") == "普通事实")
 ck("一个引用照留", _dp2._cap_cites("事 [7]") == "事 [7]")
 ck("空串不炸", _dp2._cap_cites("") == "")
 
+# ── 深挖的云端兜底开关
+ck("默认走云端兜底", _dp2.cloud_fallback({}) is True)
+ck("可关掉兜底", _dp2.cloud_fallback({"deepen": {"cloud_fallback": False}}) is False)
+ck("显式开", _dp2.cloud_fallback({"deepen": {"cloud_fallback": True}}) is True)
+
 main()
