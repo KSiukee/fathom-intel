@@ -78,6 +78,29 @@ def search_context(item: dict, cfg: dict, query: str | None = None) -> list[dict
     return out
 
 
+def _cap_cites(text: str, keep: int = 2) -> str:
+    """一条事实最多标 keep 个来源编号。
+
+    为什么：搜索补料时同一件事被各站转载，模型会把六个来源全标上，
+    读起来像一串数字（`[1][2][3][4][5][6]`），反而看不清说了什么。
+    保留前 keep 个（按出现顺序，去重）就够追溯了。
+    """
+    t = str(text or "")
+    nums: list[str] = []
+
+    def repl(m: re.Match) -> str:
+        n = m.group(1)
+        if n in nums:
+            return ""                      # 重复编号直接去掉
+        if len(nums) < keep:
+            nums.append(n)
+            return f"[{n}]"
+        return ""
+
+    out = re.sub(r"\[(\d+)\]", repl, t)
+    return re.sub(r"\s{2,}", " ", out).strip()
+
+
 def _local_prompt(item: dict, sources: list[dict]) -> str:
     """给本地小模型用的分节格式。
 
@@ -188,6 +211,9 @@ def build_brief(item: dict, sources: list[dict], cfg: dict) -> dict:
         parsed = {"summary": "（本地模型没能生成简报，以下是搜索到的原始资料）",
                   "facts": [], "angles": [], "impact": "",
                   "unknowns": [], "citations": []}
+    for key_name in ("facts", "angles", "unknowns"):
+        if isinstance(parsed.get(key_name), list):
+            parsed[key_name] = [_cap_cites(x) for x in parsed[key_name]]
     parsed["sources"] = sources
     parsed["via"] = via
     parsed["generated_at"] = datetime.now().isoformat(timespec="seconds")
