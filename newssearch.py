@@ -46,6 +46,15 @@ DEFAULT_TOPICS = [
 ]
 
 
+MODES = ("smart", "plain")       # smart=模型自己规划搜索；plain=固定流水线
+
+
+def mode(cfg: dict) -> str:
+    """资讯取数模式。默认 smart（效果明显好），但模型没开时会自己退回 plain。"""
+    m = str(((cfg or {}).get("newssearch") or {}).get("mode") or "").strip().lower()
+    return m if m in MODES else "smart"
+
+
 def topics(cfg: dict) -> list[tuple[str, str]]:
     """读用户自定义标签；没配就用默认。
 
@@ -383,9 +392,9 @@ def agentic_fetch(cfg: dict, force: bool = False, max_search: int = 6,
     # 模型没给出可用简报：退回一次性搜索+总结，别让页面空着
     fallback = ""
     if not briefs:
-        fallback = "模型没给出简报，已退回固定流水线"
-        base = fetch(cfg, force=True)
-        return {"ok": base.get("ok"), "cached": False, "agentic": True,
+        fallback = "模型没响应，已退回普通列表（不再调模型）"
+        base = fetch(cfg, force=True, summarize=False)
+        return {"ok": base.get("ok"), "cached": False, "agentic": True, "fallback": True,
                 "rounds": rounds, "searches": searches,
                 "briefs": base.get("briefs") or [], "items": base.get("items") or [],
                 "evidence": base.get("evidence") or [],
@@ -501,11 +510,12 @@ def _summarize(items: list[dict], cfg: dict, scope: str) -> dict:
 
 
 def fetch(cfg: dict, scope: str = "domestic", force: bool = False,
-          per_query: int = 8) -> dict:
+          per_query: int = 8, summarize: bool = True) -> dict:
     """拉某个板块的今日资讯。返回 {ok, items, calls, cost, at, cached}。"""
     tags = topics(cfg)
     scope = "all"
-    cache = _cache_path(scope + "-" + "-".join(t[0] for t in tags)[:40])
+    cache = _cache_path(scope + ("-sum" if summarize else "-plain")
+                        + "-" + "-".join(t[0] for t in tags)[:34])
     if cache.exists() and not force:
         try:
             blob = json.loads(cache.read_text(encoding="utf-8"))
@@ -572,11 +582,11 @@ def fetch(cfg: dict, scope: str = "domestic", force: bool = False,
         it.pop("trad", None)
     cost_search = round(calls * PRICE_PER_CALL, 4)
     cost_before = _ledger_today(cfg)
-    brief = {"ok": False, "error": "候选太少"}
-    if len(items) >= 3:
+    brief = {"ok": False, "error": "普通模式：不调用模型"}
+    if summarize and len(items) >= 3:
         brief = _summarize(items, cfg, scope)
     cost_llm = max(0.0, round(_ledger_today(cfg) - cost_before, 4))
-    evidence = _evidence(items, brief.get("cited") or [])
+    evidence = _evidence(items, brief.get("cited") or [])   # 普通模式也去重（转载合并）
     blob = {"at": time.time(), "scope": scope, "day": day, "items": items,
             "evidence": evidence,
             "topics": [t[0] for t in tags],

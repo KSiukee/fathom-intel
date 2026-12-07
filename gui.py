@@ -324,6 +324,8 @@ def merge_settings(body: dict) -> dict:
             pp["max"] = 25
         pp["mailto"] = str(pp.get("mailto") or "").strip()[:80]
     nn = cfg.get("newssearch")
+    if isinstance(nn, dict) and "mode" in nn:
+        nn["mode"] = nn["mode"] if str(nn.get("mode")) in ("smart", "plain") else "smart"
     if isinstance(nn, dict) and isinstance(nn.get("topics"), list):
         clean = []
         for item in nn["topics"][:12]:          # 最多 12 个标签：每个都要花一次搜索
@@ -1207,7 +1209,12 @@ class Handler(BaseHTTPRequestHandler):
             force = (qs.get("force") or [""])[0] in ("1", "true", "yes")
             legacy = (qs.get("legacy") or [""])[0] in ("1", "true", "yes")
             cfg = load_config()
-            res = _ns.fetch(cfg, force=force) if legacy else _ns.agentic_fetch(cfg, force=force)
+            want = (qs.get("mode") or [""])[0].strip().lower()
+            smart = (want in ("smart", "高级", "智能")) if want else (_ns.mode(cfg) == "smart")
+            if legacy:
+                smart = False
+            res = (_ns.agentic_fetch(cfg, force=force) if smart
+                   else _ns.fetch(cfg, force=force, summarize=False))
             self.send_json(res)
             return
         if parsed.path == "/api/papers/reviews":

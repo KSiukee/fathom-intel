@@ -975,4 +975,10 @@ ck("同一事件的转载算相似", _ns._similar({"title": "地瓜机器人明�
 ck("不同事件不算相似", _ns._similar({"title": "江西萍乡芦溪县发生爆燃事故"},
                                    {"title": "美股今起开启通宵交易模式"}) is False)
 
+# ── 资讯取数模式：普通 / 智能
+ck("默认智能模式", _ns.mode({}) == "smart")
+ck("可切普通", _ns.mode({"newssearch": {"mode": "plain"}}) == "plain")
+ck("乱写回退智能", _ns.mode({"newssearch": {"mode": "xx"}}) == "smart")
+ck("大小写不敏感", _ns.mode({"newssearch": {"mode": "PLAIN"}}) == "plain")
+
 main()

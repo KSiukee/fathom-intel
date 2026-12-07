@@ -400,6 +400,9 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
 .nsmore{margin-top:16px}
 .nsmore summary{cursor:pointer;font-size:12px;color:var(--weak);margin-bottom:6px}
 .nsmore summary:hover{color:var(--accent)}
+
+.fradio{display:block;margin:2px 0;font-size:13px;color:var(--ink)}
+.fradio input{margin-right:6px}
 </style>
 </head>
 <body>
@@ -613,6 +616,16 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
           </div>
 
           <div class="set-sec" data-sec="news">
+            <div class="fgrp">资讯取数方式</div>
+            <div class="frow"><span class="flab">模式</span>
+              <span class="fctl">
+                <label class="fradio"><input type="radio" name="nsMode" value="smart" id="nsSmart">
+                  智能搜索（模型自己决定查什么，效果更好；多一次模型调用）</label>
+                <label class="fradio"><input type="radio" name="nsMode" value="plain" id="nsPlain">
+                  普通搜索（固定几句查询 + 一次汇总，最省钱）</label>
+              </span></div>
+            <div class="fhint">智能模式模型不可用时会自动退回普通模式，不会白等。</div>
+
             <div class="fgrp">资讯标签（在线搜索现拉）</div>
             <div class="frow"><span class="flab">标签</span>
               <span class="fctl"><textarea id="nsTopics" rows="8" spellcheck="false"
@@ -1315,7 +1328,8 @@ async function loadNewsSearch(scope, force) {
   }
   let r;
   try {
-    r = await (await fetch(`/api/newssearch?scope=${state.newsScope}${force ? "&force=1" : ""}`)).json();
+    const mo = state.nsModeOverride ? `&mode=${state.nsModeOverride}` : "";
+    r = await (await fetch(`/api/newssearch?scope=${state.newsScope}${force ? "&force=1" : ""}${mo}`)).json();
   } catch (e) { r = { ok: false, error: String(e) }; }
   state.news = { ...(r || {}), scope: state.newsScope };
   renderNewsSearch();
@@ -1332,10 +1346,12 @@ function renderNewsSearch() {
       ${tagList.map((t) => `<button class="btn ${cur === t ? "primary" : ""}" data-ns="${esc(t)}">${esc(t)}</button>`).join("")}
       <span class="spacer"></span>
       <span class="fhint" id="nsMeta" style="margin:0">${
-        st.ok ? `${esc(st.day || "")} · ${st.agentic ? `模型自搜 ${st.searches || 0} 次（${st.rounds || 0} 轮）` : `搜索 ${st.calls || 0} 次`} ¥${(st.cost_search || 0).toFixed(3)}`
+        st.ok ? `${esc(st.day || "")} · ${st.fallback ? "模型不可用 → 普通列表" : (st.agentic ? `模型自搜 ${st.searches || 0} 次（${st.rounds || 0} 轮）` : "普通搜索")} · 搜索 ${st.calls || st.searches || 0} 次 ¥${(st.cost_search || 0).toFixed(3)}`
               + (st.cost_llm ? ` + 模型 ¥${st.cost_llm.toFixed(3)}` : "")
               + ` = ¥${(st.cost || 0).toFixed(3)}`
               + (st.cached ? "（缓存）" : "") : ""}</span>
+      <button class="btn" id="nsMode" title="在 智能搜索/普通搜索 之间切换（设置里也有）">${
+        st.agentic ? "智能" : "普通"}</button>
       <button class="btn" id="nsRefresh">刷新</button>
     </div>`;
   if (!st || st.ok === false) {
@@ -1378,7 +1394,9 @@ function renderNewsSearch() {
       </div>`).join("");
   box.innerHTML = bar
     + `<div class="nspanel">
-         <div class="nsh">要闻 <span class="fhint" style="margin:0">${st.note ? esc(st.note) : "点下面的来源可以在软件里读"}</span></div>
+         ${briefs.length || st.note ? `<div class="nsh">${briefs.length ? "要闻" : "搜索结果"}
+           <span class="fhint" style="margin:0">${st.note ? esc(st.note) :
+             "点下面的来源可以在软件里读"}</span></div>` : ""}
          ${briefHtml}
          <details class="nsmore" ${briefs.length ? "" : "open"}>
            <summary>全部来源 ${items.length} 条</summary>
@@ -1403,6 +1421,11 @@ function bindNs() {
   });
   const rf = $("#nsRefresh");
   if (rf) rf.onclick = () => loadNewsSearch(state.newsScope || "all", true);
+  const mb = $("#nsMode");
+  if (mb) mb.onclick = () => {                  // 临时切模式并立即重拉
+    state.nsModeOverride = state.news && state.news.agentic ? "plain" : "smart";
+    loadNewsSearch(state.newsScope || "all", true);
+  };
 }
 
 async function startPaperFull(pid) {
@@ -2112,6 +2135,9 @@ $("#openSettings").onclick = async () => {
   $("#paperAutoTl").checked = pp.auto_abstract !== false;
   $("#paperCats").value = (pp.categories || []).join(", ");
   $("#paperMax").value = pp.max || 25;
+  const nsMode = ((cfg.newssearch || {}).mode) || "smart";
+  $("#nsSmart").checked = nsMode !== "plain";
+  $("#nsPlain").checked = nsMode === "plain";
   const nt = ((cfg.newssearch || {}).topics) || [];
   $("#nsTopics").value = nt.map((t) => `${t.name} = ${t.query}`).join("\n");
   const arc = cfg.archive || {};
@@ -2394,7 +2420,8 @@ function settingsBody() {
             offline: $("#mossOffline").checked },
     dedupe: { cross_day: $("#crossDay").checked },
     archive: { mode: $("#arcMode").value, days: Number($("#arcDays").value) || 90 },
-    newssearch: { topics: ($("#nsTopics").value || "").split("\n")
+    newssearch: { mode: ($("#nsSmart").checked ? "smart" : "plain"),
+      topics: ($("#nsTopics").value || "").split("\n")
       .map((ln) => ln.trim()).filter((ln) => ln && ln.includes("="))
       .map((ln) => { const i = ln.indexOf("=");
         return { name: ln.slice(0, i).trim(), query: ln.slice(i + 1).trim() }; })
