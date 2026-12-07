@@ -1,5 +1,10 @@
 # Fathom · Personal Briefing
 
+[![release](https://img.shields.io/github/v/release/KSiukee/fathom-intel?label=release&color=blue)](https://github.com/KSiukee/fathom-intel/releases)
+[![downloads](https://img.shields.io/github/downloads/KSiukee/fathom-intel/total?label=downloads&color=blue)](https://github.com/KSiukee/fathom-intel/releases)
+[![license](https://img.shields.io/github/license/KSiukee/fathom-intel?label=license&color=blue)](LICENSE)
+[![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-blue)](#quick-start)
+
 > A local-first personal briefing tool for AI / tech news. Chinese-first UI; this is a short English overview.
 
 Fathom (formerly 见微, "seeing the subtle") pulls RSS, Hacker News, arXiv, GitHub Trending and DeepSeek search,
@@ -11,6 +16,22 @@ English items into Chinese (keeping the original), and renders a warm-paper dail
 | Paper deep read: summary → method → results → limits → reviews → related | News: the model plans its own searches; same story across outlets is merged |
 |---|---|
 | ![Paper](assets/screenshot-papers.png) | ![News](assets/screenshot-news.png) |
+
+
+## Quick start
+
+1. **Download** `Fathom-vX.Y.Z-win64.zip` from [Releases](../../releases) and unpack it anywhere.
+   Portable — no installer, no registry writes.
+2. **Configure** (either way):
+   - **Cloud**: copy `config.example.json` to `config.json` and set `deepseek.api_key`
+     (or export `DEEPSEEK_API_KEY`).
+   - **Fully local**: in Settings → Model, point to your `llama-server` binary and a `.gguf`;
+     translation / judging / deep dive / speech then run on your own GPU.
+3. **Run `Fathom.exe`.** It fetches sources on first launch and produces a brief within a minute.
+
+| Settings → Model: cloud key and local model side by side |
+|---|
+| ![Settings](assets/screenshot-settings.png) |
 
 ## Features
 

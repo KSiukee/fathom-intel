@@ -1,5 +1,10 @@
 # Fathom · 个人情报简报
 
+[![release](https://img.shields.io/github/v/release/KSiukee/fathom-intel?label=release&color=blue)](https://github.com/KSiukee/fathom-intel/releases)
+[![downloads](https://img.shields.io/github/downloads/KSiukee/fathom-intel/total?label=downloads&color=blue)](https://github.com/KSiukee/fathom-intel/releases)
+[![license](https://img.shields.io/github/license/KSiukee/fathom-intel?label=license&color=blue)](LICENSE)
+[![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-blue)](#快速开始)
+
 > 软件名 **Fathom**（曾用名「见微」）；目录仍是 `情报台`。当前版本 **0.46.4**，更新见 [CHANGELOG.md](CHANGELOG.md)。
 >
 > [English](README.en.md) · [贡献指南](CONTRIBUTING.md)
