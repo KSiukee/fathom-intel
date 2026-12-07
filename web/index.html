@@ -405,6 +405,13 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
 .fradio input{margin-right:6px}
 
 #list .card .thumb{max-height:170px;width:100%;object-fit:cover;border-radius:8px;margin-bottom:8px}
+
+.modal-body textarea{width:100%;box-sizing:border-box;background:var(--paper);
+  border:1px solid var(--line);border-radius:4px;padding:7px 9px;color:var(--ink);
+  font:inherit;line-height:1.75;resize:vertical;outline:none}
+.modal-body textarea:focus{border-color:var(--accent)}
+.fctl > textarea{flex:1 1 auto;min-width:0}
+.fctl > select{flex:0 0 auto;min-width:220px}
 </style>
 </head>
 <body>
@@ -618,24 +625,21 @@ h4.bs{margin:14px 0 4px;font-size:13px;color:var(--accent);letter-spacing:.02em}
           </div>
 
           <div class="set-sec" data-sec="news">
-            <div class="fgrp">资讯取数方式</div>
-            <div class="frow"><span class="flab">模式</span>
-              <span class="fctl">
-                <label class="fradio"><input type="radio" name="nsMode" value="smart" id="nsSmart">
-                  智能搜索（模型自己决定查什么，效果更好；多一次模型调用）</label>
-                <label class="fradio"><input type="radio" name="nsMode" value="plain" id="nsPlain">
-                  普通搜索（固定几句查询 + 一次汇总，最省钱）</label>
-              </span></div>
-            <div class="fhint">智能模式模型不可用时会自动退回普通模式，不会白等。</div>
-            <label class="fcheck" title="搜索接口不返回配图，抓 og:image 常拿到台标/横幅">
-              <input type="checkbox" id="nsImages"> 显示资讯封面图（效果一般，默认关）</label>
-
-            <div class="fgrp">资讯标签（在线搜索现拉）</div>
+            <div class="fgrp">资讯（在线搜索现拉）</div>
+            <div class="frow"><span class="flab">取数方式</span>
+              <span class="fctl"><select id="nsMode">
+                <option value="smart">智能搜索（模型自己决定查什么，效果更好）</option>
+                <option value="plain">普通搜索（固定查询，不调模型，最省钱）</option>
+              </select></span></div>
             <div class="frow"><span class="flab">标签</span>
-              <span class="fctl"><textarea id="nsTopics" rows="8" spellcheck="false"
+              <span class="fctl"><textarea id="nsTopics" rows="7" spellcheck="false"
                 placeholder="国内 = {date} 国内重要新闻 报道&#10;娱乐圈 = {date} 娱乐圈 明星 热搜&#10;足球 = {date} 足球 比赛 转会&#10;养生 = {date} 养生 健康"></textarea></span></div>
-            <div class="fhint">一行一个：<code>标签 = 查询</code>。<code>{date}</code> 会替换成今天。
-              每个标签每次刷新花 1 次搜索（¥0.005），最多 12 个；留空用默认五个（国内/国际/科技/财经/社会）。</div>
+            <div class="fhint">一行一个：<code>标签 = 查询</code>，<code>{date}</code> 替换成今天；
+              最多 12 个，留空用默认五个（国内/国际/科技/财经/社会）。</div>
+            <label class="fcheck"><input type="checkbox" id="nsImages">
+              显示资讯封面图（搜索接口不返回配图，抓 og:image 常拿到台标，效果一般）</label>
+            <div class="fhint">每个标签每次刷新 1 次搜索（¥0.005）；智能模式额外多一次模型调用。
+              模型不可用时智能模式会自动退回普通列表。</div>
           </div>
 
           <div class="set-sec" data-sec="papers">
@@ -2209,9 +2213,7 @@ $("#openSettings").onclick = async () => {
   $("#paperAutoTl").checked = pp.auto_abstract !== false;
   $("#paperCats").value = (pp.categories || []).join(", ");
   $("#paperMax").value = pp.max || 25;
-  const nsMode = ((cfg.newssearch || {}).mode) || "smart";
-  $("#nsSmart").checked = nsMode !== "plain";
-  $("#nsPlain").checked = nsMode === "plain";
+  $("#nsMode").value = (((cfg.newssearch || {}).mode) === "plain") ? "plain" : "smart";
   $("#nsImages").checked = !!((cfg.newssearch || {}).images);
   const nt = ((cfg.newssearch || {}).topics) || [];
   $("#nsTopics").value = nt.map((t) => `${t.name} = ${t.query}`).join("\n");
@@ -2495,7 +2497,7 @@ function settingsBody() {
             offline: $("#mossOffline").checked },
     dedupe: { cross_day: $("#crossDay").checked },
     archive: { mode: $("#arcMode").value, days: Number($("#arcDays").value) || 90 },
-    newssearch: { mode: ($("#nsSmart").checked ? "smart" : "plain"),
+    newssearch: { mode: $("#nsMode").value,
       images: $("#nsImages").checked,
       topics: ($("#nsTopics").value || "").split("\n")
       .map((ln) => ln.trim()).filter((ln) => ln && ln.includes("="))
