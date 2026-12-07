@@ -1363,7 +1363,10 @@ function nsCard({ title, site, date, bucket, summary, sources, image }) {
     </div>
     ${summary ? `<div class="sum">${esc(summary)}</div>` : ""}
     <div class="links">${links}
-      ${srcs[0] ? `<button class="read nsopen" data-url="${esc(srcs[0].url)}"
+      ${srcs[0] ? `<button class="deepen nsdeep" data-url="${esc(srcs[0].url)}"
+        data-title="${esc(srcs[0].title || title)}"
+        title="搜索补料后写一份带引用的简报（推荐：很多站正文抽不出来）">深挖</button>
+      <button class="read nsopen" data-url="${esc(srcs[0].url)}"
         data-title="${esc(srcs[0].title || title)}" title="在软件里读正文">读</button>` : ""}
     </div>
   </article>`;
@@ -1432,6 +1435,9 @@ function renderNewsSearch() {
   box.querySelectorAll(".nsopen").forEach((b) => {
     b.onclick = (e) => { e.stopPropagation(); openRead(b.dataset.url, b.dataset.title); };
   });
+  box.querySelectorAll(".nsdeep").forEach((b) => {
+    b.onclick = (e) => { e.stopPropagation(); deepNews(b.dataset.url, b.dataset.title, b); };
+  });
 }
 
 function bindNs() {
@@ -1448,6 +1454,46 @@ function bindNs() {
     state.nsModeOverride = state.news && state.news.agentic ? "plain" : "smart";
     loadNewsSearch(state.newsScope || "all", true);
   };
+}
+
+// ── 资讯条目深挖（按 URL）────────────────────────────────
+async function deepNews(url, title, btn) {
+  const body = $("#drawerBody");
+  $("#drawerTitle").textContent = "深挖 · " + (title || "");
+  $("#drawerTts").style.display = "none";
+  $("#drawer").classList.add("on");
+  body.innerHTML = `<div class="muted"><span class="spin"></span> 搜索补料并写简报…（约 10~60 秒）</div>`;
+  if (btn) { btn.disabled = true; }
+  let r;
+  try {
+    r = await (await fetch("/api/deepen-url", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, title }) })).json();
+  } catch (e) { r = { ok: false, error: String(e) }; }
+  if (btn) btn.disabled = false;
+  if (!r.ok) {
+    body.innerHTML = `<div class="muted">启动失败：${esc(r.error || "")}</div>`;
+    return;
+  }
+  const key = r.key;
+  clearInterval(state.deepTimer);
+  state.deepTimer = setInterval(async () => {
+    let st;
+    try { st = await (await fetch("/api/deepen-url?key=" + encodeURIComponent(key))).json(); }
+    catch (e) { return; }
+    if (st.status === "running") return;
+    clearInterval(state.deepTimer);
+    if (st.status === "error") {
+      body.innerHTML = `<div class="muted">深挖失败：${esc(st.error || "")}</div>`;
+      return;
+    }
+    if (st.status === "done" && st.data) {
+      state.deepen = st.data;
+      renderBrief(st.data);        // 复用新闻深挖那套渲染（结论/事实/角度/影响/未知/来源）
+      return;
+    }
+    body.innerHTML = `<div class="muted">没拿到结果</div>`;
+  }, 1500);
 }
 
 async function startPaperFull(pid) {
@@ -1525,7 +1571,13 @@ async function openRead(url, title) {
   }
   if (!r.ok) {
     body.innerHTML = `<div class="muted">取不到正文：${esc(r.error || "")}</div>
-      <div style="margin-top:10px"><a class="btn" href="${esc(safeHref(url))}" target="_blank" rel="noopener">在浏览器打开</a></div>`;
+      <div class="fhint" style="margin:8px 0">很多站的正文是纯 JS 渲染的，抽不出来。试试深挖——它靠搜索补料，能绕开这个问题。</div>
+      <div style="margin-top:6px">
+        <button class="btn primary" id="readDeepen">深挖这条</button>
+        <a class="btn" href="${esc(safeHref(url))}" target="_blank" rel="noopener" style="margin-left:6px">在浏览器打开</a>
+      </div>`;
+    const db = $("#readDeepen");
+    if (db) db.onclick = () => deepNews(url, title || "");
     return;
   }
   // 先出原文，再自动翻；译文是逐段对齐的，所以默认给「对照」

@@ -63,6 +63,51 @@ def deepen_start(cid: str) -> None:
     threading.Thread(target=job, daemon=True).start()
 
 
+DEEPEN_URL: dict[str, dict] = {}
+
+
+def deepen_url_start(url: str, title: str, summary: str) -> str:
+    """资讯条目的深挖（按 URL）。返回 key，前端拿它轮询。"""
+    import hashlib
+    key = "u-" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:12]
+    if DEEPEN_URL.get(key, {}).get("running"):
+        return key
+    try:
+        import deepen as dv
+        hit = dv.cached_url(url)
+        if hit:
+            DEEPEN_URL[key] = {"running": False, "error": "", "data": hit}
+            return key
+    except Exception:  # noqa: BLE001
+        pass
+    DEEPEN_URL[key] = {"running": True, "error": ""}
+
+    def job() -> None:
+        try:
+            import deepen as dv
+            data = dv.deepen_url(url, title, summary)
+            if data.get("error"):
+                DEEPEN_URL[key] = {"running": False, "error": data["error"], "fatal": data["error"]}
+            else:
+                DEEPEN_URL[key] = {"running": False, "error": "", "data": data}
+        except Exception as exc:  # noqa: BLE001
+            DEEPEN_URL[key] = {"running": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    threading.Thread(target=job, daemon=True).start()
+    return key
+
+
+def deepen_url_get(key: str) -> dict:
+    st = DEEPEN_URL.get(key) or {}
+    if st.get("running"):
+        return {"status": "running"}
+    if st.get("fatal"):
+        return {"status": "error", "error": st["fatal"]}
+    if st.get("data"):
+        return {"status": "done", "data": st["data"]}
+    return {"status": "none"}
+
+
 def deepen_get(cid: str) -> dict:
     st = DEEPEN.get(cid) or {}
     if st.get("running"):
@@ -1307,6 +1352,12 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/stars":
             self.send_json({"cids": star_cids(), "clusters": starred_clusters()})
             return
+        if parsed.path == "/api/deepen-url":
+            qs = urllib.parse.parse_qs(parsed.query)
+            key = (qs.get("key") or [""])[0]
+            self.send_json(deepen_url_get(key) if key
+                           else {"status": "error", "error": "缺 key"})
+            return
         if parsed.path == "/api/deepen":
             cid = urllib.parse.parse_qs(parsed.query).get("cid", [""])[0]
             if not cid:
@@ -1414,6 +1465,19 @@ class Handler(BaseHTTPRequestHandler):
                 os._exit(0)
 
             threading.Thread(target=_bye, daemon=True).start()
+            return
+        if self.path == "/api/deepen-url":
+            try:
+                payload = json.loads(self._body().decode("utf-8") or "{}")
+            except ValueError:
+                payload = {}
+            url = str(payload.get("url") or "").strip()
+            if not url:
+                self.send_json({"ok": False, "error": "缺 url"}, 400)
+                return
+            key = deepen_url_start(url, str(payload.get("title") or ""),
+                                   str(payload.get("summary") or ""))
+            self.send_json({"ok": True, "key": key})
             return
         if self.path == "/api/deepen":
             body = self._body()

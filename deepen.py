@@ -215,6 +215,54 @@ def deepen(cid: str) -> dict:
     return brief
 
 
+def _url_key(url: str) -> str:
+    import hashlib
+    return "url-" + hashlib.sha1((url or "").encode("utf-8")).hexdigest()[:16]
+
+
+def cached_url(url: str) -> dict | None:
+    try:
+        blob = json.loads((DEEPEN_DIR / f"{_url_key(url)}.json").read_text(encoding="utf-8"))
+        return blob if blob.get("summary") else None
+    except (OSError, ValueError):
+        return None
+
+
+def deepen_url(url: str, title: str, summary: str = "") -> dict:
+    """给「资讯」板块的条目深挖：它不在数据库里，所以按 URL 走。
+
+    读正文对纯 JS 渲染的站（网易、部分门户）经常抽不出来，
+    深挖靠搜索引擎补料反而更稳 —— 所以资讯卡片上深挖优先于读。
+    """
+    url = (url or "").strip()
+    if not url:
+        return {"error": "缺 url"}
+    hit = cached_url(url)
+    if hit:
+        return hit
+    cfg = load_config_cfg()
+    item = {"title": title or "", "title_zh": title or "", "summary": summary or "",
+            "url": url, "image": ""}
+    query = (title or "").strip()[:120]
+    sources = search_context(item, cfg, query=query)
+    brief = build_brief(item, sources, cfg)
+    brief["url"] = url
+    brief["title"] = title or brief.get("summary") or url
+    brief["orig_title"] = title or ""
+    try:
+        DEEPEN_DIR.mkdir(parents=True, exist_ok=True)
+        (DEEPEN_DIR / f"{_url_key(url)}.json").write_text(
+            json.dumps(brief, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    return brief
+
+
+def load_config_cfg() -> dict:
+    import gui
+    return gui.load_config()
+
+
 def _with_item_bits(brief: dict, cid: str) -> dict:
     """旧缓存补齐封面：图在条目里，不在简报里。"""
     if not isinstance(brief, dict) or brief.get("error"):
