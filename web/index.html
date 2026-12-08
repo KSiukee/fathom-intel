@@ -930,8 +930,11 @@ function bindModelBanner() {
 }
 
 function modelBanner() {
-  const d = state.digest || {};
+  // 注意：digest 存在 state.data（load() 里赋的），别去读另一个不存在的字段。
+  // 之前就是读错了字段，d.model 永远 undefined —— 横幅于是永远驻留。
+  const d = state.data || {};
   if (d.model) return "";
+  if (!state.data) return "";   // 还没加载完：先不吓人
   return `<div class="mbanner">
       <b>还没有可用的模型</b> —— 简报的判读、翻译、深挖都靠它。
       <button class="btn primary" id="mbSetup">去设置</button>

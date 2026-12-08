@@ -1081,4 +1081,9 @@ try:
 finally:
     _im._port_open, _im.online_endpoint = _old_port2, _old_online2
 
+# ── 「没有可用模型」横幅：读的字段必须存在（历史上读错过 state.digest → 永远显示）
+_html_src = (Path(__file__).resolve().parents[1] / "web" / "index.html").read_text(encoding="utf-8")
+ck("横幅不再读不存在的 state.digest", "state.digest" not in _html_src)
+ck("横幅读 state.data", "const d = state.data || {};" in _html_src)
+
 main()
