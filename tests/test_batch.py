@@ -1026,4 +1026,59 @@ finally:
 ck("简报也吃深挖的兜底开关（默认开）", _pp.cloud_fallback({}) is True)
 ck("简报兜底可关", _pp.cloud_fallback({"deepen": {"cloud_fallback": False}}) is False)
 
+# ── 抓取锁：持锁进程死了要立刻接管（否则点「抓取」静默没反应）
+import tempfile as _tfl
+_lockdir = Path(_tfl.mkdtemp(prefix="fathom-lock-"))
+import intel as _im
+_old_data = _im.DATA_DIR
+_im.DATA_DIR = _lockdir
+try:
+    # 假锁：pid 用一个几乎不可能存在的号，mtime 是「刚刚」
+    (_lockdir / ".fetch.lock").write_text("999999:deadbeef", encoding="utf-8")
+    _im.LOCK_TOKEN["tid"] = ""
+    got = _im.acquire_fetch_lock()
+    ck("死进程留下的新锁会被立刻接管", got is True, got)
+    ck("接管后锁里是自己的 pid", str(__import__("os").getpid()) in (_lockdir / ".fetch.lock").read_text())
+    _im.release_fetch_lock()
+    ck("释放后锁没了", not (_lockdir / ".fetch.lock").exists())
+    # 活着的人持有锁时不许抢（用自己这个进程当"活着"）
+    (_lockdir / ".fetch.lock").write_text(f"{__import__('os').getpid()}:someone-else", encoding="utf-8")
+    ck("活着的持锁者不会被抢", _im.acquire_fetch_lock() is False)
+finally:
+    _im.DATA_DIR = _old_data
+
+# ── 预热：云端可用时只等一小会儿，不把整轮卡在 140 秒
+_old_port, _old_online = _im._port_open, _im.online_endpoint
+try:
+    _im._port_open = lambda *a, **k: False          # 本地没起
+    _im.online_endpoint = lambda *a, **k: {"base_url": "https://api.deepseek.com/v1"}
+    # 造一个「假装还在加载」的预热线程，量 wait_warm 真的等多久
+    import threading as _th
+    import time as _tm
+    _slow = _th.Thread(target=lambda: _tm.sleep(60), daemon=True)
+    _slow.start()
+    _im._WARM.update(ok=False, err="", at=_tm.time(), thread=_slow)
+    cfg = {"translate": {"base_url": "http://127.0.0.1:8093/v1", "model": "m"},
+           "local_model": {"auto_start": True}}
+    _t0 = _tm.time()
+    _got = _im.wait_warm(140, cfg)
+    _waited = _tm.time() - _t0
+    ck("云端可用时最多等 ~8s（不是 140s）", 6.0 <= _waited <= 12.0, f"{_waited:.1f}s")
+    ck("等不到就返回 False（交回云端）", _got is False)
+finally:
+    _im._port_open, _im.online_endpoint = _old_port, _old_online
+
+# ── 预热：连自动拉起都没开 → 直接判死，不起线程
+_old_port2, _old_online2 = _im._port_open, _im.online_endpoint
+try:
+    _im._port_open = lambda *a, **k: False
+    _im.online_endpoint = lambda *a, **k: None
+    _im._WARM.update(ok=False, err="", at=0.0, thread=None)
+    cfg2 = {"translate": {"base_url": "http://127.0.0.1:8093/v1"}, "local_model": {"auto_start": False}}
+    started = _im.warm_llm_async(cfg2)
+    ck("没开自动拉起就不预热", started is False)
+    ck("并给出明确原因", "自动拉起" in (_im._WARM.get("err") or ""), _im._WARM.get("err"))
+finally:
+    _im._port_open, _im.online_endpoint = _old_port2, _old_online2
+
 main()

@@ -2742,6 +2742,8 @@ async function doSave() {
       $("#dsKey").value = "";                  // key 回填成掩码前先清空输入
       const t = new Date();
       $("#setMsg").textContent = `已保存 ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+      // 刚填了 key / 改了端点：横幅与「关于」还停在旧判断上，重取一次
+      if (state.data && (state.data.model || "") === "") load("");
     } else {
       $("#setMsg").textContent = "保存失败";
     }

@@ -158,6 +158,45 @@ def _new_token() -> str:
     return uuid.uuid4().hex
 
 
+def _pid_alive(pid: int) -> bool:
+    """这个 pid 还在跑吗？
+
+    为什么要问：上一轮被强杀/崩溃时，锁文件的 mtime 是"刚刚"，
+    光看 mtime 会以为还有一轮在跑 → 点「抓取」静默没反应（实测踩到）。
+    """
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if not handle:
+                return False
+            code = ctypes.c_ulong()
+            ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+            kernel32.CloseHandle(handle)
+            return bool(ok) and code.value == STILL_ACTIVE
+        except Exception:  # noqa: BLE001  查不了就当它活着（保守：不抢别人的锁）
+            return True
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def _lock_owner_pid() -> int:
+    try:
+        raw = fetch_lock_path().read_text(encoding="utf-8").strip()
+        return int(raw.split(":", 1)[0])
+    except (OSError, ValueError):
+        return 0
+
+
 def acquire_fetch_lock(max_age: float = 600.0) -> bool:
     """抢锁。返回 False = 已有一轮在跑。
 
@@ -173,9 +212,15 @@ def acquire_fetch_lock(max_age: float = 600.0) -> bool:
             except OSError:
                 age = 0.0
             if age < max_age:
-                return False
-            log(f"[lock] 接管陈旧锁（{int(age)} 秒前留下的）")
-            path.unlink(missing_ok=True)
+                owner = _lock_owner_pid()
+                if owner and _pid_alive(owner):
+                    return False
+                # 持锁进程已经不在了（被杀/崩溃）：mtime 再新也是死锁，立刻接管
+                log(f"[lock] 接管死进程（pid {owner}）留下的锁")
+                path.unlink(missing_ok=True)
+            else:
+                log(f"[lock] 接管陈旧锁（{int(age)} 秒前留下的）")
+                path.unlink(missing_ok=True)
         fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         LOCK_TOKEN["tid"] = _new_token()
         try:
@@ -1110,9 +1155,21 @@ def warm_llm_async(cfg: dict) -> bool:
     t = _WARM.get("thread")
     if t is not None and t.is_alive():
         return True
-    # 端口没在听、也没有云端可回退 → 别空等 150 秒，立刻标记失败
-    if not _port_open(base) and not online_endpoint(cfg, think=False):
+
+    auto_start = bool(((cfg or {}).get("local_model") or {}).get("auto_start", True))
+    port_up = _port_open(base)
+    cloud = online_endpoint(cfg, think=False)
+
+    if not port_up and not auto_start:
+        # 设置里关掉了自动拉起、端口也没在听：根本没有「模型正在加载」这回事，
+        # 再等 150 秒纯属空耗（实测就是这样白等 140s 的）。
+        _WARM.update(ok=False, err="本地模型没启动（设置里关掉了自动拉起）", at=time.time())
+        log("[warm] 本地没启动且未开自动拉起 → 跳过预热")
+        return False
+
+    if not port_up and not cloud:
         _WARM.update(ok=False, err="本地模型没启动，也没有可用的云端 key", at=time.time())
+        log("[warm] 既没有本地模型也没有云端 key → 跳过预热")
         return False
 
     def run() -> None:
@@ -1155,11 +1212,18 @@ def warm_llm_async(cfg: dict) -> bool:
     return True
 
 
-def wait_warm(timeout: float = 90.0) -> bool:
-    """等预热完成，最多 timeout 秒。没起过预热就直接返回（不增加延迟）。"""
+def wait_warm(timeout: float = 90.0, cfg: dict | None = None) -> bool:
+    """等预热完成，最多 timeout 秒。没起过预热就直接返回（不增加延迟）。
+
+    有云端可回退时只给本地一小段宽限（默认 8 秒）：本地冷启动要 30~60 秒，
+    为它把整轮卡住不值得 —— 先走云端出结果，本地热起来下一轮再用。
+    """
     t = _WARM.get("thread")
     if t is None:
         return False
+    if t.is_alive() and cfg is not None and online_endpoint(cfg, think=False):
+        timeout = min(timeout, 8.0)
+        log(f"[warm] 云端可用：本地最多再等 {int(timeout)}s，之后走云端")
     if t.is_alive():
         # 这一段可能等几十秒（模型在加载）。必须上报阶段，否则界面停在「整理条目 1/1」，
         # 看着就像那一步卡死了（实测冷启动就是 30 秒无反馈）。
@@ -1679,7 +1743,7 @@ def profile_prompt(prof: dict, today: str, rows: list[dict]) -> str:
 
 
 def judge_clusters(groups: list[list[dict]], cfg: dict) -> tuple[list[list[dict]], str]:
-    wait_warm(140)                    # 抓源已跑完，这时等模型醒；没预热过就是空操作
+    wait_warm(140, cfg)               # 抓源已跑完，这时等模型醒；云端可用就只等 8 秒
     """本地模型判时效/可信/是否新闻；结果缓存 7 天。失败时原样返回（不拦流程）。"""
     jcfg = cfg.get("judge", {})
     if not jcfg.get("enabled", True):
@@ -1905,7 +1969,7 @@ def tr_cache_prune() -> None:
 
 
 def maybe_translate(clusters: list[list[dict]], cfg: dict) -> tuple[dict[str, dict], str]:
-    wait_warm(120)
+    wait_warm(120, cfg)
     tr = resolve_key(cfg.get("translate", {}), cfg)
     if not tr.get("enabled", True):
         return {}, "翻译已关闭"
