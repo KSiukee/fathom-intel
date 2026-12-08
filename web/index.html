@@ -1609,7 +1609,7 @@ function renderNewsSearch() {
               + (st.cost_llm ? ` + 模型 ¥${st.cost_llm.toFixed(3)}` : "")
               + ` = ¥${(st.cost || 0).toFixed(3)}`
               + (st.cached ? "（缓存）" : "") : ""}</span>
-      <button class="btn" id="nsMode" title="智能/普通 之间切换（设置里也能改）">${st.agentic ? "智能" : "普通"}</button>
+      <button class="btn" id="nsModeBtn" title="智能/普通 之间切换（设置里也能改）">${st.agentic ? "智能" : "普通"}</button>
       <button class="btn" id="nsRefresh">刷新</button>
     </div>`;
   if (!st || st.ok === false) {
@@ -1669,7 +1669,7 @@ function bindNs() {
   });
   const rf = $("#nsRefresh");
   if (rf) rf.onclick = () => loadNewsSearch(state.newsScope || "all", true);
-  const mb = $("#nsMode");
+  const mb = $("#nsModeBtn");
   if (mb) mb.onclick = () => {                  // 临时切模式并立即重拉
     state.nsModeOverride = state.news && state.news.agentic ? "plain" : "smart";
     loadNewsSearch(state.newsScope || "all", true);
@@ -3003,7 +3003,7 @@ function renderTopics() {
     if (ldp) ldp.onclick = () => { tagState.papers = DEFAULT_PAPERS.slice(); renderTopics(); };
     tagFoot(`<input id="newPaperCat" placeholder="加分类，如 stat.ML，回车"
         style="flex:1;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:6px 8px;color:var(--ink)">
-      <button class="btn primary" id="saveTags">保存</button>`);
+      <button class="btn primary" id="saveTagsPapers">保存</button>`);
     const inp = $("#newPaperCat");
     inp.onkeydown = (e) => {
       if (e.key !== "Enter") return;
@@ -3013,7 +3013,7 @@ function renderTopics() {
       if (!tagState.papers.includes(v)) tagState.papers.push(v);
       renderTopics();
     };
-    $("#saveTags").onclick = saveTags;
+    $("#saveTagsPapers").onclick = saveTags;
     return;
   }
   if (tab === "news") {
@@ -3045,7 +3045,7 @@ function renderTopics() {
       <input id="newNewsQuery" placeholder="查询词（留空自动用 {date} 标签名）"
         style="flex:1;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:6px 8px;color:var(--ink)">
       <button class="btn" id="addNewsTag">加标签</button>
-      <button class="btn primary" id="saveTags">保存</button>`);
+      <button class="btn primary" id="saveTagsNews">保存</button>`);
     $("#addNewsTag").onclick = () => {
       const name = $("#newNewsName").value.trim();
       if (!name) return;
@@ -3054,7 +3054,7 @@ function renderTopics() {
       tagState.news.push({ name, query });
       renderTopics();
     };
-    $("#saveTags").onclick = saveTags;
+    $("#saveTagsNews").onclick = saveTags;
     return;
   }
   // 今日：原有的大类 + 关键词
@@ -3085,14 +3085,14 @@ function renderTopics() {
   tagFoot(`<input id="newCat" placeholder="新大类名（如 科技 / 摄影）"
       style="flex:1;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:6px 8px;color:var(--ink)">
     <button class="btn" id="addCat">加大类</button>
-    <button class="btn primary" id="saveTags">保存</button>`);
+    <button class="btn primary" id="saveTagsRss">保存</button>`);
   $("#addCat").onclick = () => {
     const name = $("#newCat").value.trim();
     if (!name) return;
     topicsData.categories.push({ name, tags: [] });
     renderTopics();
   };
-  $("#saveTags").onclick = saveTags;
+  $("#saveTagsRss").onclick = saveTags;
 }
 
 async function refreshTagCounts() {

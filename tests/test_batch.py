@@ -1086,4 +1086,13 @@ _html_src = (Path(__file__).resolve().parents[1] / "web" / "index.html").read_te
 ck("横幅不再读不存在的 state.digest", "state.digest" not in _html_src)
 ck("横幅读 state.data", "const d = state.data || {};" in _html_src)
 
+# ── 前端静态 id 不许重复（getElementById 会拿到先出现的那个，绑定就错了）
+import re as _re
+from collections import Counter as _Counter
+_ids = _re.findall(r'\bid="([^"$`{}]+)"', _html_src)
+_dups = {k: v for k, v in _Counter(_ids).items() if v > 1}
+ck("静态 id 不许重复", not _dups, _dups)
+ck("设置里的模式下拉还存在", 'select id="nsMode"' in _html_src)
+ck("资讯页模式按钮换了独立 id", 'id="nsModeBtn"' in _html_src)
+
 main()
