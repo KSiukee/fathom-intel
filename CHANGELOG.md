@@ -1,5 +1,39 @@
 # 更新日志
 
+## 0.46.8 — 2026-12-08
+
+接口与文档做了一次**脚本化对账**，顺手补了 9 个漏记的接口。
+
+### 新增 `tools/api_survey.py`
+
+在临时目录里起一份 exe，把**只读、免费、不改数据**的接口挨个打一遍，
+记下真实返回的顶层字段，输出一张 markdown 表：
+
+```
+| /api/digest | 200 | archived、archived_at、archived_count、clusters、dates、day、last_run、model… |
+| /api/status | 200 | busy、done、error、last_run、llm、running、stage、started、took、total |
+| /api/settings | 200 | deepseek、translate、judge、papers、newssearch… |
+```
+
+花钱或改状态的接口（搜索、深挖、简报、朗读、下载、抓取）**明确排除**，
+免得「验证一下接口」把账户余额验证没了。
+
+### 对账结果
+
+| 检查 | 之前 | 现在 |
+|---|---|---|
+| 后端路由写进 docs/03 | 40 / 49 | **49 / 49** |
+| 响应字段有据可查 | 无 | 12 个只读接口的真实字段表 |
+
+补记的 9 个：`/api/health`、`/api/calendar`、`/api/ping`、`/api/retry`、
+`/api/archive`、`/api/quit`、`/api/onboarding`、`/api/papers/abstracts`、`/api/tts/deepen`。
+
+### 防回归
+
+新增测试：**gui.py 里每个 `/api` 路由都必须出现在 docs/03 里**
+（docs 不在的机器上自动跳过）。以后加接口忘了写文档，测试直接红。
+
+
 ## 0.46.7 — 2026-12-08
 
 顺着「横幅永远驻留」这个 bug，把前端做了一次**字段级体检**，又逮到两个重复 id。

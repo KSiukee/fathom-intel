@@ -1095,4 +1095,14 @@ ck("静态 id 不许重复", not _dups, _dups)
 ck("设置里的模式下拉还存在", 'select id="nsMode"' in _html_src)
 ck("资讯页模式按钮换了独立 id", 'id="nsModeBtn"' in _html_src)
 
+# ── 文档与接口不许漂移：gui.py 里每个 /api 路由都要在 docs/03 里出现
+_doc = Path(__file__).resolve().parents[1] / "docs" / "03-配置与接口.md"
+if _doc.exists():
+    _routes = set(_re.findall(r'"(/api/[\w/\-]+)"', (Path(__file__).resolve().parents[1] / "gui.py").read_text(encoding="utf-8")))
+    _doc_text = _doc.read_text(encoding="utf-8")
+    _undoc = sorted(r for r in _routes if r not in _doc_text)
+    ck("docs 覆盖所有 /api 路由", not _undoc, _undoc)
+else:
+    print("  skip docs 覆盖检查（docs/ 不在这台机器上）")
+
 main()
